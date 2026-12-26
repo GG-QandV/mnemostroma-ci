@@ -195,7 +195,7 @@ This is not a database with TTL. This is how human memory works.
 
 ## Installation
 
-**Requires Python 3.12, 3.13 or 3.14**
+**Requires Python 3.12, 3.13 or 3.14** (Intel Macs: 3.12 or 3.13)
 
 > **v2.6.12 is stable.** **NEW in v2.5.0:** HTTP Read Adapter (port 8762) — ultra-low latency REST endpoint for CLI/scripts/browsers. See [TRANSPORT_COMPARISON_v2.5.md](./docs/integration/TRANSPORT_COMPARISON_v2.5.md).
 

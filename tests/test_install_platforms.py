@@ -52,6 +52,32 @@ def test_windows_launcher_reports_a_failure():
     assert after.index("%ERRORLEVEL% NEQ 0") < after.index("exit /b 1") < after.index("Done.")
 
 
+def test_intel_macs_get_the_last_cryptography_with_wheels():
+    from packaging.requirements import Requirement
+    extras = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"]["optional-dependencies"]
+    for extra in ("sse", "all"):
+        found = [r for r in map(Requirement, extras[extra]) if r.name == "cryptography"]
+        for machine, platform, allowed in (("x86_64", "darwin", False), ("arm64", "darwin", True), ("x86_64", "linux", True)):
+            env = {"sys_platform": platform, "platform_machine": machine}
+            [active] = [r for r in found if r.marker.evaluate(env)]
+            assert active.specifier.contains("51.0.1") is allowed
+            assert active.specifier.contains("48.0.1")
+
+
+def test_linux_installer_makes_a_config_before_it_starts_the_service():
+    text = (ROOT / "scripts" / "install-daemon.sh").read_text(encoding="utf-8")
+    steps = [text.index(f'bin/mnemostroma" {step}') for step in ("setup ||", "off\n", "service install ||", "on ||")]
+    assert steps == sorted(steps)
+
+
+def test_windows_uninstaller_saves_first_and_tells_the_truth():
+    text = (ROOT / "scripts" / "uninstall-windows.ps1").read_text(encoding="utf-8")
+    assert text.index('mnemostroma.exe" off') < text.index("Stop-ScheduledTask") < text.index("Remove-Item $venvDir")
+    assert "$manifest.tasks" not in text  # tasks of `service install` are not in the manifest
+    assert text.index("if (Test-Path $venvDir) {\n        $failed = $true") > text.index("Remove-Item $venvDir")
+    assert text.rstrip().endswith("if ($failed) { exit 1 }")
+
+
 def test_windows_installer_stops_the_daemon_before_pip():
     text = (ROOT / "scripts" / "install-windows.ps1").read_text(encoding="utf-8")
     assert text.index("& $venvMnemo off") < text.index("-m venv --clear") < text.index("-m pip install")

@@ -23,14 +23,17 @@ echo "Installing Mnemostroma on macOS..."
 if [ ! -f "${VENV_BIN}/python3" ]; then
     echo "  Creating virtual environment..."
     PYTHON_CMD=""
+    # onnxruntime: no packages for 3.15, and none for 3.14 on Intel Macs
+    LIMIT=15
+    if [ "$(uname -m)" = "x86_64" ]; then LIMIT=14; fi
     for candidate in python3.13 python3.12 python3.14 python3; do
-        if "$candidate" -c 'import sys; sys.exit(not (3, 12) <= sys.version_info < (3, 15))' 2>/dev/null; then
+        if "$candidate" -c 'import sys; sys.exit(not (3, 12) <= sys.version_info < (3, int(sys.argv[1])))' "$LIMIT" 2>/dev/null; then
             PYTHON_CMD="$candidate"
             break
         fi
     done
     if [ -z "$PYTHON_CMD" ]; then
-        echo "ERROR: Python 3.12, 3.13 or 3.14 is required: brew install python@3.13" >&2
+        echo "ERROR: Python 3.12 or 3.13 is required (3.14 only on Apple Silicon): brew install python@3.13" >&2
         exit 1
     fi
     "$PYTHON_CMD" -m venv "${VENV_DIR}"

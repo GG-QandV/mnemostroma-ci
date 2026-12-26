@@ -8,7 +8,7 @@
 bash <(curl -fsSL https://raw.githubusercontent.com/GG-QandV/mnemostroma/main/scripts/install-daemon.sh)
 ```
 
-**macOS** (Python 3.12, 3.13 or 3.14)
+**macOS** (Python 3.12, 3.13 or 3.14; on Intel Macs 3.12 or 3.13)
 
 ```bash
 python3 -m venv ~/.mnemostroma/venv

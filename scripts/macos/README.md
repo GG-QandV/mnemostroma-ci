@@ -4,7 +4,7 @@ LaunchAgents for the Mnemostroma daemon, proxy and watchdog.
 
 ## Installation
 
-Python 3.12, 3.13 or 3.14 is required.
+Python 3.12, 3.13 or 3.14 is required (on Intel Macs 3.12 or 3.13).
 
 ```bash
 bash scripts/macos/install.sh
