@@ -1,0 +1,175 @@
+name: install
+run-name: install on ${{ inputs.system }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      system:
+        description: System to check
+        type: choice
+        options: [windows, macos]
+
+permissions:
+  contents: read
+
+env:
+  # The runner's output is a pipe, not a console; services do not get this variable.
+  PYTHONIOENCODING: utf-8
+
+jobs:
+  windows:
+    if: inputs.system == 'windows'
+    runs-on: windows-2025
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: powershell
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: System
+        run: |
+          (Get-CimInstance Win32_OperatingSystem).Caption
+          py --list
+          git --version
+          git ls-remote https://github.com/GG-QandV/mnemostroma.git refs/heads/main
+
+      - name: Installer from the README (install-windows.bat)
+        timeout-minutes: 12
+        run: |
+          Invoke-WebRequest -UseBasicParsing -OutFile install-windows.bat https://raw.githubusercontent.com/GG-QandV/mnemostroma/main/scripts/install-windows.bat
+          cmd /c "install-windows.bat < nul"
+          $m = Get-Content "$env:USERPROFILE\.mnemostroma\install-manifest.json" -Raw | ConvertFrom-Json
+          "manifest: status=$($m.status) version=$($m.version) tasks=$($m.tasks.Count)"
+          if ($m.status -ne 'success') { exit 1 }
+          exit 0
+
+      - name: Autostart is registered and its processes run
+        if: ${{ !cancelled() }}
+        run: |
+          $t = @(Get-ScheduledTask -TaskName 'Mnemostroma*' -ErrorAction SilentlyContinue)
+          $t | ForEach-Object { $i = $_ | Get-ScheduledTaskInfo; "$($_.TaskName): $($_.State), last result $($i.LastTaskResult)" }
+          Get-CimInstance Win32_Process -Filter "Name like 'python%'" | ForEach-Object { "$($_.ProcessId) $($_.CommandLine)" }
+          $d = @(Get-CimInstance Win32_Process -Filter "Name like 'python%'" | Where-Object CommandLine -match 'mnemostroma run')
+          "tasks: $($t.Count) of 3, daemon processes: $($d.Count)"
+          if ($t.Count -ne 3 -or $d.Count -eq 0) { exit 1 }
+
+      - name: Memory works after the installer
+        if: ${{ !cancelled() }}
+        timeout-minutes: 5
+        run: |
+          & "$env:USERPROFILE\.mnemostroma\venv\Scripts\mnemostroma.exe" status
+          & "$env:USERPROFILE\.mnemostroma\venv\Scripts\python.exe" check.py first
+          exit $LASTEXITCODE
+
+      - name: Memory survives off and on (services' own output encoding)
+        if: ${{ !cancelled() }}
+        timeout-minutes: 5
+        run: |
+          Remove-Item Env:PYTHONIOENCODING
+          $m = "$env:USERPROFILE\.mnemostroma\venv\Scripts\mnemostroma.exe"
+          & $m off; "off: $LASTEXITCODE"
+          & $m on; "on: $LASTEXITCODE"
+          & "$env:USERPROFILE\.mnemostroma\venv\Scripts\python.exe" check.py again
+          exit $LASTEXITCODE
+
+      - name: mnemostroma service install
+        if: ${{ !cancelled() }}
+        timeout-minutes: 5
+        run: |
+          & "$env:USERPROFILE\.mnemostroma\venv\Scripts\mnemostroma.exe" service install
+          exit $LASTEXITCODE
+
+      - name: README pip command for a manual installation
+        if: ${{ !cancelled() }}
+        run: |
+          py -m pip download --no-deps -d pip-check "git+https://github.com/GG-QandV/mnemostroma.git[all]"
+          exit $LASTEXITCODE
+
+      - name: Logs
+        if: always()
+        run: |
+          foreach ($f in 'install.log','daemon.log','proxy.log','watchdog.log') {
+            "===== $f"; Get-Content "$env:USERPROFILE\.mnemostroma\$f" -Tail 120 -Encoding UTF8 -ErrorAction SilentlyContinue }
+          exit 0
+
+  macos:
+    if: inputs.system == 'macos'
+    runs-on: macos-15
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+
+      - name: System
+        run: sw_vers; uname -m; python3 --version; git --version
+
+      - name: README pip command
+        run: python3 -m pip download --no-deps -d pip-check "git+https://github.com/GG-QandV/mnemostroma.git[all]"
+
+      - name: Installer from the repository (scripts/macos/install.sh)
+        if: ${{ !cancelled() }}
+        timeout-minutes: 12
+        run: |
+          git clone -q --depth 1 https://github.com/GG-QandV/mnemostroma.git src
+          git -C src log -1 --format='%h %s'
+          echo n | bash src/scripts/macos/install.sh
+
+      - name: Autostart is registered and its processes run
+        if: ${{ !cancelled() }}
+        run: |
+          sleep 30
+          launchctl list | grep mnemostroma || true
+          ps ax -o pid,command | grep '[m]nemostroma' || true
+          first=$(launchctl list com.mnemostroma.daemon | grep '"PID"')
+          sleep 15
+          second=$(launchctl list com.mnemostroma.daemon | grep '"PID"')
+          echo "$first $second"
+          [ "$first" = "$second" ]  # another PID: launchd keeps restarting a daemon that dies
+
+      - name: Memory works after the installer
+        if: ${{ !cancelled() }}
+        timeout-minutes: 5
+        run: |
+          ~/.mnemostroma/venv/bin/mnemostroma status || echo "status: exit $?"
+          ~/.mnemostroma/venv/bin/python3 check.py first
+
+      - name: Without autostart, setup works
+        if: ${{ !cancelled() }}
+        timeout-minutes: 7
+        run: |
+          for s in watchdog proxy daemon; do launchctl bootout "gui/$(id -u)/com.mnemostroma.$s" || true; done
+          ~/.mnemostroma/venv/bin/mnemostroma setup || echo "setup: exit $?"
+          ~/.mnemostroma/venv/bin/python3 check.py first
+
+      - name: Memory survives off and on
+        if: ${{ !cancelled() }}
+        timeout-minutes: 5
+        run: |
+          ~/.mnemostroma/venv/bin/mnemostroma off || echo "off: exit $?"
+          ~/.mnemostroma/venv/bin/mnemostroma on || echo "on: exit $?"
+          ~/.mnemostroma/venv/bin/python3 check.py again
+
+      - name: mnemostroma service install installs a LaunchAgent
+        if: ${{ !cancelled() }}
+        run: |
+          rm -f ~/Library/LaunchAgents/com.mnemostroma.*.plist
+          ~/.mnemostroma/venv/bin/mnemostroma service install
+          ls ~/Library/LaunchAgents/com.mnemostroma.daemon.plist
+
+      - name: Logs
+        if: always()
+        run: |
+          for f in daemon.log daemon.err proxy.log proxy.err watchdog.log watchdog.err; do
+            echo "===== $f"; tail -n 120 ~/.mnemostroma/$f 2>/dev/null || true
+          done
