@@ -1,10 +1,14 @@
-"""Checks a running Mnemostroma. Usage: check.py first|again|broken|restored (run it with the installed Python)."""
+"""Checks a running Mnemostroma. Usage: check.py first|again|copies-first|copies-again|broken|restored (run it with the installed Python)."""
 import asyncio
 import json
+import os
+import shutil
+import sqlite3
 import sys
 import time
 import urllib.error
 import urllib.request
+from contextlib import closing
 from pathlib import Path
 
 import mnemostroma
@@ -100,8 +104,45 @@ async def search_old():
     return True, ""
 
 
+async def copies(phase):
+    """The daemon copies the database about a minute after its start if the last copy is old."""
+    copies_dir, planted = HOME / "backups", ["mnemo_20200101_000000.db", "mnemo_20200102_000000.db"]
+
+    def names():
+        return sorted(path.name for path in copies_dir.glob("*")) if copies_dir.exists() else []
+
+    def ready():
+        return any(n > "mnemo_2021" and n.endswith(".db") for n in names()) and (
+            phase == "copies-first" or planted[0] not in names())
+
+    deadline = time.monotonic() + 120
+    while not ready() and time.monotonic() < deadline:
+        await asyncio.sleep(1)
+    new = [n for n in names() if n > "mnemo_2021" and n.endswith(".db")]
+    check("a copy of the database is made", bool(new), names())
+    if not new:
+        return
+    with closing(sqlite3.connect(f"{(copies_dir / new[-1]).as_uri()}?immutable=1", uri=True)) as db:
+        verdict = db.execute("PRAGMA integrity_check").fetchone()[0]
+        found = {row[0] for row in db.execute("SELECT session_id FROM sessions")}
+    check("the copy is whole", verdict == "ok", verdict)
+    if phase == "copies-first":  # two old copies instead of it: the next start is due for a new one
+        shutil.copy(copies_dir / new[-1], copies_dir / planted[0])
+        for name in new[:-1]:
+            (copies_dir / name).unlink()
+        os.replace(copies_dir / new[-1], copies_dir / planted[1])
+        return
+    check("the copy has the notes", set(NOTES) <= found, sorted(set(NOTES) - found))
+    check("the last two copies are kept, the oldest is gone", names() == [planted[1], new[-1]], names())
+    hours = json.loads((HOME / "config.json").read_text(encoding="utf-8"))["storage"]["backup_interval_hours"]
+    check("one copy a day", hours == 24, hours)
+
+
 async def main(phase):
     print("version", mnemostroma.__version__, "| python", sys.version.split()[0], "|", sys.platform)
+    if phase.startswith("copies"):
+        await copies(phase)
+        return bool(failed)
     if phase == "broken":
         await step("write old notes", lambda: write(OLD_NOTES))
         await step("old notes are in memory", lambda: saved(OLD_NOTES))

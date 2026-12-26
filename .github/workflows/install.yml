@@ -115,6 +115,13 @@ jobs:
           & "$env:USERPROFILE\.mnemostroma\venv\Scripts\python.exe" check.py first
           exit $LASTEXITCODE
 
+      - name: The database is copied after the start
+        if: ${{ !cancelled() }}
+        timeout-minutes: 4
+        run: |
+          & "$env:USERPROFILE\.mnemostroma\venv\Scripts\python.exe" check.py copies-first
+          exit $LASTEXITCODE
+
       - name: Off and on, with the services' own output encoding
         if: ${{ !cancelled() }}
         timeout-minutes: 5
@@ -143,6 +150,17 @@ jobs:
           "exit $code, manifest: status=$($m.status) version=$($m.version) python=$($m.python_bin)"
           if ($code -ne 0 -or $m.status -ne 'success') { exit 1 }
           & "$env:USERPROFILE\.mnemostroma\venv\Scripts\python.exe" check.py again
+          exit $LASTEXITCODE
+
+      - name: Commands of the QUICKSTART, the last two copies are kept, one a day
+        if: ${{ !cancelled() }}
+        timeout-minutes: 4
+        run: |
+          python doc.py doc-quickstart.md "Windows: run the installer again" | Out-File daily.ps1 -Encoding utf8
+          Get-Content daily.ps1
+          $env:PATH = "$env:USERPROFILE\.mnemostroma\venv\Scripts;$env:PATH"
+          .\daily.ps1
+          & "$env:USERPROFILE\.mnemostroma\venv\Scripts\python.exe" check.py copies-again
           exit $LASTEXITCODE
 
       - name: uninstall-windows.bat keeps the data and removes the rest
@@ -263,6 +281,12 @@ jobs:
           ~/.mnemostroma/venv/bin/mnemostroma status
           ~/.mnemostroma/venv/bin/python3 check.py first
 
+      - name: The database is copied after the start
+        if: ${{ !cancelled() }}
+        timeout-minutes: 4
+        run: |
+          ~/.mnemostroma/venv/bin/python3 check.py copies-first
+
       - name: Off and on
         if: ${{ !cancelled() }}
         timeout-minutes: 5
@@ -281,6 +305,12 @@ jobs:
           python3 doc.py doc-quickstart.md "## Update" > update.sh; cat update.sh
           PATH="$HOME/.mnemostroma/venv/bin:$PATH" bash -e update.sh
           ~/.mnemostroma/venv/bin/python3 check.py again
+
+      - name: The last two copies are kept, one a day
+        if: ${{ !cancelled() }}
+        timeout-minutes: 4
+        run: |
+          ~/.mnemostroma/venv/bin/python3 check.py copies-again
 
       - name: Notes saved by the older version are found after the documented step
         if: ${{ !cancelled() && inputs.start != 'clean' }}
@@ -391,6 +421,12 @@ jobs:
           ~/.mnemostroma/venv/bin/mnemostroma status
           ~/.mnemostroma/venv/bin/python3 check.py first
 
+      - name: The database is copied after the start
+        if: ${{ !cancelled() }}
+        timeout-minutes: 4
+        run: |
+          ~/.mnemostroma/venv/bin/python3 check.py copies-first
+
       - name: Off and on
         if: ${{ !cancelled() }}
         timeout-minutes: 5
@@ -409,6 +445,12 @@ jobs:
           python3 doc.py doc-quickstart.md "## Update" > update.sh; cat update.sh
           PATH="$HOME/.mnemostroma/venv/bin:$PATH" bash -e update.sh
           ~/.mnemostroma/venv/bin/python3 check.py again
+
+      - name: The last two copies are kept, one a day
+        if: ${{ !cancelled() }}
+        timeout-minutes: 4
+        run: |
+          ~/.mnemostroma/venv/bin/python3 check.py copies-again
 
       - name: Notes saved by the older version are found after the documented step
         if: ${{ !cancelled() && inputs.start != 'clean' }}
