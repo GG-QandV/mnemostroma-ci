@@ -35,6 +35,17 @@ mnemostroma on
 
 Windows: run the installer again. The memory is kept.
 
+## Restore search for notes saved since 15 December 2026
+
+Only if Mnemostroma was installed or reinstalled on Linux or macOS since that day: those notes were saved
+without the data for search by meaning. After the update run once; the database is backed up first.
+
+```bash
+mnemostroma off
+~/.mnemostroma/venv/bin/python3 -m mnemostroma.tools.reembed
+mnemostroma on
+```
+
 ## Check
 
 ```bash

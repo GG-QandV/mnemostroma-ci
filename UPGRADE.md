@@ -5,7 +5,8 @@
 New in v2.6.12:
 
 - **Search by meaning works again in installations made since 15 December 2026.** Updating replaces the
-  incompatible `tokenizers` 1.0.
+  incompatible `tokenizers` 1.0. Notes saved meanwhile need one more command after the update, with the
+  daemon stopped: `~/.mnemostroma/venv/bin/python3 -m mnemostroma.tools.reembed`.
 - **Python 3.12, 3.13 or 3.14 is required.** 3.15 is not supported yet.
 - **macOS and Windows: `mnemostroma service install` registers the autostart** of the daemon, the proxy
   and the watchdog. On Windows run it as Administrator.
