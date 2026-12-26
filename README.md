@@ -935,7 +935,7 @@ Cloud Sync, Subconscious Layer (personalized models), Shared Experience, and Tea
 ---
 
 *Mnemostroma — the memory layer for AI agents*
-*offline · ~100MB working / 1050MB peak · ~20ms · 3250 tests · v2.6.12*
+*offline · ~100MB working / 1050MB peak · ~20ms · 3254 tests · v2.6.12*
 
 # [mnemostroma-protocol]
 
