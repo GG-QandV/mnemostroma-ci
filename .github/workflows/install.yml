@@ -1,5 +1,5 @@
 name: install
-run-name: install on ${{ inputs.system }}
+run-name: ${{ inputs.source }} on ${{ inputs.system }}
 
 on:
   workflow_dispatch:
@@ -8,6 +8,10 @@ on:
         description: System to check
         type: choice
         options: [windows, macos]
+      source:
+        description: What to install
+        type: choice
+        options: [release, candidate]
 
 permissions:
   contents: read
@@ -36,7 +40,25 @@ jobs:
           git --version
           git ls-remote https://github.com/GG-QandV/mnemostroma.git refs/heads/main
 
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: inputs.source == 'candidate'
+        with:
+          ref: candidate
+          path: src
+          persist-credentials: false
+
+      - name: Installer of the candidate (install-windows.ps1 -Local)
+        if: inputs.source == 'candidate'
+        timeout-minutes: 12
+        run: |
+          powershell -NoProfile -ExecutionPolicy Bypass -File src\scripts\install-windows.ps1 -Local
+          $code = $LASTEXITCODE
+          $m = Get-Content "$env:USERPROFILE\.mnemostroma\install-manifest.json" -Raw | ConvertFrom-Json
+          "exit $code, manifest: status=$($m.status) version=$($m.version) python=$($m.python_bin)"
+          if ($code -ne 0 -or $m.status -ne 'success') { exit 1 }
+
       - name: Installer from the README (install-windows.bat)
+        if: inputs.source == 'release'
         timeout-minutes: 12
         run: |
           Invoke-WebRequest -UseBasicParsing -OutFile install-windows.bat https://raw.githubusercontent.com/GG-QandV/mnemostroma/main/scripts/install-windows.bat
@@ -83,7 +105,7 @@ jobs:
           exit $LASTEXITCODE
 
       - name: README pip command for a manual installation
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && inputs.source == 'release' }}
         run: |
           py -m pip download --no-deps -d pip-check "git+https://github.com/GG-QandV/mnemostroma.git[all]"
           exit $LASTEXITCODE
@@ -115,10 +137,23 @@ jobs:
         run: sw_vers; uname -m; python3 --version; git --version
 
       - name: README pip command
+        if: inputs.source == 'release'
         run: python3 -m pip download --no-deps -d pip-check "git+https://github.com/GG-QandV/mnemostroma.git[all]"
 
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: inputs.source == 'candidate'
+        with:
+          ref: candidate
+          path: src
+          persist-credentials: false
+
+      - name: Installer of the candidate (scripts/macos/install.sh --local)
+        if: inputs.source == 'candidate'
+        timeout-minutes: 12
+        run: echo n | bash src/scripts/macos/install.sh --local
+
       - name: Installer from the repository (scripts/macos/install.sh)
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && inputs.source == 'release' }}
         timeout-minutes: 12
         run: |
           git clone -q --depth 1 https://github.com/GG-QandV/mnemostroma.git src
