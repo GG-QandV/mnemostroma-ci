@@ -105,6 +105,7 @@ async def main(phase):
     else:
         before = PID_BEFORE.read_text() if PID_BEFORE.exists() else ""
         check("the daemon is a new process", bool(before and pid and before != pid), f"{before} -> {pid}")
+        PID_BEFORE.write_text(pid)
     await step("notes are in memory" + (" after a restart" if phase == "again" else ""), saved)
     await step("search by meaning", search)
 

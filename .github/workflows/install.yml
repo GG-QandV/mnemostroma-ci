@@ -1,5 +1,5 @@
 name: install
-run-name: ${{ inputs.source }} on ${{ inputs.system }}
+run-name: ${{ inputs.source }} on ${{ inputs.system }} from ${{ inputs.start }}
 
 on:
   workflow_dispatch:
@@ -7,11 +7,15 @@ on:
       system:
         description: System to check
         type: choice
-        options: [windows, macos]
+        options: [windows, windows-11, macos, macos-intel, linux]
       source:
         description: What to install
         type: choice
         options: [release, candidate]
+      start:
+        description: What is installed before
+        type: choice
+        options: [clean, 2.6.11]
 
 permissions:
   contents: read
@@ -22,9 +26,9 @@ env:
 
 jobs:
   windows:
-    if: inputs.system == 'windows'
-    runs-on: windows-2025
-    timeout-minutes: 30
+    if: startsWith(inputs.system, 'windows')
+    runs-on: ${{ inputs.system == 'windows-11' && 'windows-11-arm' || 'windows-2025' }}
+    timeout-minutes: 50
     defaults:
       run:
         shell: powershell
@@ -33,52 +37,77 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Where the files come from
+        shell: bash
+        run: |
+          main=https://github.com/GG-QandV/mnemostroma.git
+          if [ "${{ inputs.source }}" = candidate ]; then
+            git clone -q --bare https://github.com/GG-QandV/mnemostroma-ci.git "$HOME/candidate.git"
+            cd "$HOME/candidate.git"
+            git fetch -q $main 'refs/tags/v*:refs/tags/v*'
+            git symbolic-ref HEAD refs/heads/candidate
+            version=$(git show HEAD:pyproject.toml | sed -n 's/^version = "\(.*\)"/\1/p')
+            git tag -f "v$version" HEAD
+            path=$(command -v cygpath >/dev/null && echo "/$(cygpath -m "$PWD")" || echo "$PWD")
+            git config --global url."file://$path".insteadOf $main
+            raw=https://raw.githubusercontent.com/GG-QandV/mnemostroma-ci/$(git rev-parse HEAD)
+          else
+            raw=https://raw.githubusercontent.com/GG-QandV/mnemostroma/main
+            version=$(curl -fsSL $raw/pyproject.toml | sed -n 's/^version = "\(.*\)"/\1/p')
+          fi
+          cd "$GITHUB_WORKSPACE"
+          curl -fsSL $raw/README.md -o doc-readme.md
+          curl -fsSL "$raw/release/QUICKSTART_v$version.md" -o doc-quickstart.md
+          echo "RAW=$raw" >> "$GITHUB_ENV"
+          echo "installing $version from $raw"
+          git ls-remote $main HEAD
+
       - name: System
+        timeout-minutes: 2
         run: |
           (Get-CimInstance Win32_OperatingSystem).Caption
+          $env:PROCESSOR_ARCHITECTURE
           py --list
-          git --version
-          git ls-remote https://github.com/GG-QandV/mnemostroma.git refs/heads/main
+          exit 0
 
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        if: inputs.source == 'candidate'
-        with:
-          ref: candidate
-          path: src
-          persist-credentials: false
+      - name: Older version first
+        if: inputs.start != 'clean'
+        timeout-minutes: 8
+        run: |
+          py -3.13 -m venv "$env:USERPROFILE\.mnemostroma\venv"
+          & "$env:USERPROFILE\.mnemostroma\venv\Scripts\python.exe" -m pip install -q "mnemostroma[all] @ git+https://github.com/GG-QandV/mnemostroma.git@v${{ inputs.start }}"
+          & "$env:USERPROFILE\.mnemostroma\venv\Scripts\mnemostroma.exe" setup
+          "setup of ${{ inputs.start }}: exit $LASTEXITCODE"
+          exit 0
 
-      - name: Installer of the candidate (install-windows.ps1 -Local)
-        if: inputs.source == 'candidate'
+      - name: install-windows.bat
+        if: ${{ !cancelled() }}
         timeout-minutes: 12
         run: |
-          powershell -NoProfile -ExecutionPolicy Bypass -File src\scripts\install-windows.ps1 -Local
+          $f = "$env:TEMP\install-windows.bat"
+          $text = (Invoke-WebRequest -UseBasicParsing "$env:RAW/scripts/install-windows.bat").Content
+          if ($text -isnot [string]) { $text = [Text.Encoding]::UTF8.GetString($text) }
+          [IO.File]::WriteAllText($f, $text.Replace("https://raw.githubusercontent.com/GG-QandV/mnemostroma/main", $env:RAW))
+          cmd /c "`"$f`" < nul"
           $code = $LASTEXITCODE
           $m = Get-Content "$env:USERPROFILE\.mnemostroma\install-manifest.json" -Raw | ConvertFrom-Json
           "exit $code, manifest: status=$($m.status) version=$($m.version) python=$($m.python_bin)"
           if ($code -ne 0 -or $m.status -ne 'success') { exit 1 }
-
-      - name: Installer from the README (install-windows.bat)
-        if: inputs.source == 'release'
-        timeout-minutes: 12
-        run: |
-          Invoke-WebRequest -UseBasicParsing -OutFile install-windows.bat https://raw.githubusercontent.com/GG-QandV/mnemostroma/main/scripts/install-windows.bat
-          cmd /c "install-windows.bat < nul"
-          $m = Get-Content "$env:USERPROFILE\.mnemostroma\install-manifest.json" -Raw | ConvertFrom-Json
-          "manifest: status=$($m.status) version=$($m.version) tasks=$($m.tasks.Count)"
-          if ($m.status -ne 'success') { exit 1 }
           exit 0
 
-      - name: Autostart is registered and its processes run
+      - name: Autostart and the tray run
         if: ${{ !cancelled() }}
+        timeout-minutes: 5
         run: |
           $t = @(Get-ScheduledTask -TaskName 'Mnemostroma*' -ErrorAction SilentlyContinue)
-          $t | ForEach-Object { $i = $_ | Get-ScheduledTaskInfo; "$($_.TaskName): $($_.State), last result $($i.LastTaskResult)" }
-          Get-CimInstance Win32_Process -Filter "Name like 'python%'" | ForEach-Object { "$($_.ProcessId) $($_.CommandLine)" }
-          $d = @(Get-CimInstance Win32_Process -Filter "Name like 'python%'" | Where-Object CommandLine -match 'mnemostroma run')
-          "tasks: $($t.Count) of 3, daemon processes: $($d.Count)"
-          if ($t.Count -ne 3 -or $d.Count -eq 0) { exit 1 }
+          $t | ForEach-Object { "$($_.TaskName): $($_.State)" }
+          $p = @(Get-CimInstance Win32_Process -Filter "Name like 'python%'" | ForEach-Object { $_.CommandLine })
+          $p
+          $missing = @('mnemostroma run', 'integration.http_proxy', 'mnemostroma.watchdog', 'mnemostroma tray') | Where-Object { -not ($p -match [regex]::Escape($_)) }
+          "tasks: $($t.Count) of 3, missing processes: $($missing -join ', ')"
+          if ($t.Count -ne 3 -or $missing) { exit 1 }
 
-      - name: Memory works after the installer
+      - name: Memory works
         if: ${{ !cancelled() }}
         timeout-minutes: 5
         run: |
@@ -86,41 +115,75 @@ jobs:
           & "$env:USERPROFILE\.mnemostroma\venv\Scripts\python.exe" check.py first
           exit $LASTEXITCODE
 
-      - name: Memory survives off and on (services' own output encoding)
+      - name: Off and on, with the services' own output encoding
         if: ${{ !cancelled() }}
         timeout-minutes: 5
         run: |
           Remove-Item Env:PYTHONIOENCODING
-          $m = "$env:USERPROFILE\.mnemostroma\venv\Scripts\mnemostroma.exe"
-          & $m off; "off: $LASTEXITCODE"
-          & $m on; "on: $LASTEXITCODE"
+          & "$env:USERPROFILE\.mnemostroma\venv\Scripts\mnemostroma.exe" off
+          "off: $LASTEXITCODE"
+          & "$env:USERPROFILE\.mnemostroma\venv\Scripts\python.exe" -c "import psutil; left=[c for p in psutil.process_iter(['cmdline']) if 'mnemostroma' in (c:=' '.join(p.info['cmdline'] or [])) and 'tray' not in c and '-c import' not in c and p.pid not in (__import__('os').getpid(), __import__('os').getppid())]; print('left after off:', left); raise SystemExit(bool(left))"
+          $left = $LASTEXITCODE
+          & "$env:USERPROFILE\.mnemostroma\venv\Scripts\mnemostroma.exe" on
+          "on: $LASTEXITCODE"
+          & "$env:USERPROFILE\.mnemostroma\venv\Scripts\python.exe" check.py again
+          if ($LASTEXITCODE -ne 0 -or $left -ne 0) { exit 1 }
+
+      - name: Update by running install-windows.bat again, the notes stay
+        if: ${{ !cancelled() }}
+        timeout-minutes: 10
+        run: |
+          $f = "$env:TEMP\install-windows.bat"
+          $text = (Invoke-WebRequest -UseBasicParsing "$env:RAW/scripts/install-windows.bat").Content
+          if ($text -isnot [string]) { $text = [Text.Encoding]::UTF8.GetString($text) }
+          [IO.File]::WriteAllText($f, $text.Replace("https://raw.githubusercontent.com/GG-QandV/mnemostroma/main", $env:RAW))
+          cmd /c "`"$f`" < nul"
+          $code = $LASTEXITCODE
+          $m = Get-Content "$env:USERPROFILE\.mnemostroma\install-manifest.json" -Raw | ConvertFrom-Json
+          "exit $code, manifest: status=$($m.status) version=$($m.version) python=$($m.python_bin)"
+          if ($code -ne 0 -or $m.status -ne 'success') { exit 1 }
           & "$env:USERPROFILE\.mnemostroma\venv\Scripts\python.exe" check.py again
           exit $LASTEXITCODE
 
-      - name: mnemostroma service install
+      - name: uninstall-windows.bat keeps the data and removes the rest
         if: ${{ !cancelled() }}
         timeout-minutes: 5
         run: |
-          & "$env:USERPROFILE\.mnemostroma\venv\Scripts\mnemostroma.exe" service install
-          exit $LASTEXITCODE
+          $f = "$env:TEMP\uninstall-windows.bat"
+          $text = (Invoke-WebRequest -UseBasicParsing "$env:RAW/scripts/uninstall-windows.bat").Content
+          if ($text -isnot [string]) { $text = [Text.Encoding]::UTF8.GetString($text) }
+          [IO.File]::WriteAllText($f, $text.Replace("https://raw.githubusercontent.com/GG-QandV/mnemostroma/main", $env:RAW))
+          cmd /c "`"$f`" < nul"
+          $code = $LASTEXITCODE
+          $d = "$env:USERPROFILE\.mnemostroma"
+          $tasks = @(Get-ScheduledTask -TaskName 'Mnemostroma*' -ErrorAction SilentlyContinue).Count
+          $path = [Environment]::GetEnvironmentVariable('PATH', 'User') -like '*mnemostroma*'
+          "exit $code, tasks $tasks, venv $(Test-Path "$d\venv"), in PATH $path, memory kept $(Test-Path "$d\mnemostroma.db")"
+          if ($code -ne 0 -or $tasks -ne 0 -or $path -or (Test-Path "$d\venv") -or -not (Test-Path "$d\mnemostroma.db")) { exit 1 }
+          exit 0
 
-      - name: README pip command for a manual installation
-        if: ${{ !cancelled() && inputs.source == 'release' }}
+      - name: Manual installation from the README, the notes stay
+        if: ${{ !cancelled() }}
+        timeout-minutes: 12
         run: |
-          py -m pip download --no-deps -d pip-check "git+https://github.com/GG-QandV/mnemostroma.git[all]"
+          python doc.py doc-readme.md "<summary>Manual installation" | Out-File manual.ps1 -Encoding utf8
+          Get-Content manual.ps1
+          .\manual.ps1
+          & "$env:USERPROFILE\.mnemostroma\venv\Scripts\python.exe" check.py again
           exit $LASTEXITCODE
 
       - name: Logs
         if: always()
+        timeout-minutes: 2
         run: |
-          foreach ($f in 'install.log','daemon.log','proxy.log','watchdog.log') {
-            "===== $f"; Get-Content "$env:USERPROFILE\.mnemostroma\$f" -Tail 120 -Encoding UTF8 -ErrorAction SilentlyContinue }
+          foreach ($f in 'install.log','uninstall.log','daemon.log','proxy.log','watchdog.log') {
+            "===== $f"; Get-Content "$env:USERPROFILE\.mnemostroma\$f" -Tail 80 -Encoding UTF8 -ErrorAction SilentlyContinue }
           exit 0
 
   macos:
-    if: inputs.system == 'macos'
-    runs-on: macos-15
-    timeout-minutes: 30
+    if: startsWith(inputs.system, 'macos')
+    runs-on: ${{ inputs.system == 'macos-intel' && 'macos-15-intel' || 'macos-15' }}
+    timeout-minutes: 50
     defaults:
       run:
         shell: bash
@@ -129,82 +192,226 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Where the files come from
+        shell: bash
+        run: |
+          main=https://github.com/GG-QandV/mnemostroma.git
+          if [ "${{ inputs.source }}" = candidate ]; then
+            git clone -q --bare https://github.com/GG-QandV/mnemostroma-ci.git "$HOME/candidate.git"
+            cd "$HOME/candidate.git"
+            git fetch -q $main 'refs/tags/v*:refs/tags/v*'
+            git symbolic-ref HEAD refs/heads/candidate
+            version=$(git show HEAD:pyproject.toml | sed -n 's/^version = "\(.*\)"/\1/p')
+            git tag -f "v$version" HEAD
+            path=$(command -v cygpath >/dev/null && echo "/$(cygpath -m "$PWD")" || echo "$PWD")
+            git config --global url."file://$path".insteadOf $main
+            raw=https://raw.githubusercontent.com/GG-QandV/mnemostroma-ci/$(git rev-parse HEAD)
+          else
+            raw=https://raw.githubusercontent.com/GG-QandV/mnemostroma/main
+            version=$(curl -fsSL $raw/pyproject.toml | sed -n 's/^version = "\(.*\)"/\1/p')
+          fi
+          cd "$GITHUB_WORKSPACE"
+          curl -fsSL $raw/README.md -o doc-readme.md
+          curl -fsSL "$raw/release/QUICKSTART_v$version.md" -o doc-quickstart.md
+          echo "RAW=$raw" >> "$GITHUB_ENV"
+          echo "installing $version from $raw"
+          git ls-remote $main HEAD
+
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
-          python-version: '3.12'
+          python-version: '3.13'
 
       - name: System
-        run: sw_vers; uname -m; python3 --version; git --version
-
-      - name: README pip command
-        if: inputs.source == 'release'
-        run: python3 -m pip download --no-deps -d pip-check "git+https://github.com/GG-QandV/mnemostroma.git[all]"
-
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        if: inputs.source == 'candidate'
-        with:
-          ref: candidate
-          path: src
-          persist-credentials: false
-
-      - name: Installer of the candidate (scripts/macos/install.sh --local)
-        if: inputs.source == 'candidate'
-        timeout-minutes: 12
-        run: echo n | bash src/scripts/macos/install.sh --local
-
-      - name: Installer from the repository (scripts/macos/install.sh)
-        if: ${{ !cancelled() && inputs.source == 'release' }}
-        timeout-minutes: 12
+        timeout-minutes: 2
         run: |
-          git clone -q --depth 1 https://github.com/GG-QandV/mnemostroma.git src
-          git -C src log -1 --format='%h %s'
-          echo n | bash src/scripts/macos/install.sh
+          sw_vers; uname -m; python3 --version
 
-      - name: Autostart is registered and its processes run
+      - name: Older version first
+        if: inputs.start != 'clean'
+        timeout-minutes: 8
+        run: |
+          python3 -m venv ~/.mnemostroma/venv
+          ~/.mnemostroma/venv/bin/pip install -q "mnemostroma[all] @ git+https://github.com/GG-QandV/mnemostroma.git@v${{ inputs.start }}"
+          ~/.mnemostroma/venv/bin/mnemostroma setup || echo "setup of ${{ inputs.start }}: exit $?"
+          ~/.mnemostroma/venv/bin/mnemostroma service install || echo "service install: exit $?"
+
+      - name: Commands of the README
         if: ${{ !cancelled() }}
+        timeout-minutes: 12
         run: |
-          sleep 30
-          launchctl list | grep mnemostroma || true
-          ps ax -o pid,command | grep '[m]nemostroma' || true
-          first=$(launchctl list com.mnemostroma.daemon | grep '"PID"')
+          python3 doc.py doc-readme.md "**macOS:**" > install.sh; cat install.sh
+          bash -e install.sh
+
+      - name: Autostart and the tray run
+        if: ${{ !cancelled() }}
+        timeout-minutes: 5
+        run: |
           sleep 15
+          launchctl list | grep mnemostroma
+          first=$(launchctl list com.mnemostroma.daemon | grep '"PID"')
+          sleep 10
           second=$(launchctl list com.mnemostroma.daemon | grep '"PID"')
-          echo "$first $second"
           [ "$first" = "$second" ]  # another PID: launchd keeps restarting a daemon that dies
+          for p in http_proxy mnemostroma.watchdog 'mnemostroma tray'; do pgrep -fl "$p"; done
 
-      - name: Memory works after the installer
+      - name: Memory works
         if: ${{ !cancelled() }}
         timeout-minutes: 5
         run: |
-          ~/.mnemostroma/venv/bin/mnemostroma status || echo "status: exit $?"
+          ~/.mnemostroma/venv/bin/mnemostroma status
           ~/.mnemostroma/venv/bin/python3 check.py first
 
-      - name: Without autostart, setup works
-        if: ${{ !cancelled() }}
-        timeout-minutes: 7
-        run: |
-          for s in watchdog proxy daemon; do launchctl bootout "gui/$(id -u)/com.mnemostroma.$s" || true; done
-          ~/.mnemostroma/venv/bin/mnemostroma setup || echo "setup: exit $?"
-          ~/.mnemostroma/venv/bin/python3 check.py first
-
-      - name: Memory survives off and on
+      - name: Off and on
         if: ${{ !cancelled() }}
         timeout-minutes: 5
         run: |
-          ~/.mnemostroma/venv/bin/mnemostroma off || echo "off: exit $?"
-          ~/.mnemostroma/venv/bin/mnemostroma on || echo "on: exit $?"
+          ~/.mnemostroma/venv/bin/mnemostroma off
+          sleep 2
+          if pgrep -fl 'mnemostroma (run|conductor)|mnemostroma.watchdog|http_proxy'; then echo "left after off"; left=1; fi
+          ~/.mnemostroma/venv/bin/mnemostroma on
+          ~/.mnemostroma/venv/bin/python3 check.py again
+          [ -z "${left:-}" ]
+
+      - name: Update with the commands of the QUICKSTART, the notes stay
+        if: ${{ !cancelled() }}
+        timeout-minutes: 8
+        run: |
+          python3 doc.py doc-quickstart.md "## Update" > update.sh; cat update.sh
+          PATH="$HOME/.mnemostroma/venv/bin:$PATH" bash -e update.sh
           ~/.mnemostroma/venv/bin/python3 check.py again
 
-      - name: mnemostroma service install installs a LaunchAgent
+      - name: scripts/macos/install.sh over it, the notes stay
         if: ${{ !cancelled() }}
+        timeout-minutes: 8
         run: |
-          rm -f ~/Library/LaunchAgents/com.mnemostroma.*.plist
-          ~/.mnemostroma/venv/bin/mnemostroma service install
-          ls ~/Library/LaunchAgents/com.mnemostroma.daemon.plist
+          git clone -q --depth 1 https://github.com/GG-QandV/mnemostroma.git src
+          echo n | bash src/scripts/macos/install.sh
+          ~/.mnemostroma/venv/bin/python3 check.py again
+
+      - name: Removal as documented
+        if: ${{ !cancelled() }}
+        timeout-minutes: 3
+        run: |
+          ~/.mnemostroma/venv/bin/mnemostroma off
+          rm ~/Library/LaunchAgents/com.mnemostroma.*.plist
+          sleep 2
+          if launchctl list | grep mnemostroma; then exit 1; fi
 
       - name: Logs
         if: always()
+        timeout-minutes: 2
         run: |
-          for f in daemon.log daemon.err proxy.log proxy.err watchdog.log watchdog.err; do
-            echo "===== $f"; tail -n 120 ~/.mnemostroma/$f 2>/dev/null || true
-          done
+          for f in daemon.log proxy.log watchdog.log; do echo "===== $f"; tail -n 80 ~/.mnemostroma/$f 2>/dev/null || true; done
+
+  linux:
+    if: inputs.system == 'linux'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 50
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Where the files come from
+        shell: bash
+        run: |
+          main=https://github.com/GG-QandV/mnemostroma.git
+          if [ "${{ inputs.source }}" = candidate ]; then
+            git clone -q --bare https://github.com/GG-QandV/mnemostroma-ci.git "$HOME/candidate.git"
+            cd "$HOME/candidate.git"
+            git fetch -q $main 'refs/tags/v*:refs/tags/v*'
+            git symbolic-ref HEAD refs/heads/candidate
+            version=$(git show HEAD:pyproject.toml | sed -n 's/^version = "\(.*\)"/\1/p')
+            git tag -f "v$version" HEAD
+            path=$(command -v cygpath >/dev/null && echo "/$(cygpath -m "$PWD")" || echo "$PWD")
+            git config --global url."file://$path".insteadOf $main
+            raw=https://raw.githubusercontent.com/GG-QandV/mnemostroma-ci/$(git rev-parse HEAD)
+          else
+            raw=https://raw.githubusercontent.com/GG-QandV/mnemostroma/main
+            version=$(curl -fsSL $raw/pyproject.toml | sed -n 's/^version = "\(.*\)"/\1/p')
+          fi
+          cd "$GITHUB_WORKSPACE"
+          curl -fsSL $raw/README.md -o doc-readme.md
+          curl -fsSL "$raw/release/QUICKSTART_v$version.md" -o doc-quickstart.md
+          echo "RAW=$raw" >> "$GITHUB_ENV"
+          echo "installing $version from $raw"
+          git ls-remote $main HEAD
+
+      - name: System
+        timeout-minutes: 2
+        run: |
+          . /etc/os-release; echo "$PRETTY_NAME"; python3 --version
+          sudo loginctl enable-linger "$USER"
+          echo "XDG_RUNTIME_DIR=/run/user/$(id -u)" >> "$GITHUB_ENV"
+          echo "DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$(id -u)/bus" >> "$GITHUB_ENV"
+
+      - name: Older version first
+        if: inputs.start != 'clean'
+        timeout-minutes: 8
+        run: |
+          python3 -m venv ~/.mnemostroma/venv
+          ~/.mnemostroma/venv/bin/pip install -q "mnemostroma[all] @ git+https://github.com/GG-QandV/mnemostroma.git@v${{ inputs.start }}"
+          ~/.mnemostroma/venv/bin/mnemostroma setup || echo "setup of ${{ inputs.start }}: exit $?"
+          ~/.mnemostroma/venv/bin/mnemostroma service install || echo "service install: exit $?"
+
+      - name: Command of the README (option A)
+        if: ${{ !cancelled() }}
+        timeout-minutes: 12
+        run: |
+          python3 doc.py doc-readme.md "### Option A" > install.sh; cat install.sh
+          bash -e install.sh
+
+      - name: systemd runs the services
+        if: ${{ !cancelled() }}
+        timeout-minutes: 5
+        run: |
+          sleep 10
+          for u in daemon proxy watchdog; do echo "$u: $(systemctl --user is-active mnemostroma-$u) $(systemctl --user is-enabled mnemostroma-$u)"; done
+          for u in daemon proxy watchdog; do systemctl --user -q is-active mnemostroma-$u && systemctl --user -q is-enabled mnemostroma-$u; done
+
+      - name: Memory works
+        if: ${{ !cancelled() }}
+        timeout-minutes: 5
+        run: |
+          ~/.mnemostroma/venv/bin/mnemostroma status
+          ~/.mnemostroma/venv/bin/python3 check.py first
+
+      - name: Off and on
+        if: ${{ !cancelled() }}
+        timeout-minutes: 5
+        run: |
+          ~/.mnemostroma/venv/bin/mnemostroma off
+          sleep 2
+          if pgrep -fl 'mnemostroma (run|conductor)|mnemostroma.watchdog|http_proxy'; then echo "left after off"; left=1; fi
+          ~/.mnemostroma/venv/bin/mnemostroma on
+          ~/.mnemostroma/venv/bin/python3 check.py again
+          [ -z "${left:-}" ]
+
+      - name: Update with the commands of the QUICKSTART, the notes stay
+        if: ${{ !cancelled() }}
+        timeout-minutes: 8
+        run: |
+          python3 doc.py doc-quickstart.md "## Update" > update.sh; cat update.sh
+          PATH="$HOME/.mnemostroma/venv/bin:$PATH" bash -e update.sh
+          ~/.mnemostroma/venv/bin/python3 check.py again
+
+      - name: Commands of the README with pipx (option B), the notes stay
+        if: ${{ !cancelled() }}
+        timeout-minutes: 12
+        run: |
+          ~/.mnemostroma/venv/bin/mnemostroma off
+          rm ~/.config/systemd/user/mnemostroma-*; systemctl --user daemon-reload
+          rm -r ~/.mnemostroma/venv
+          python3 doc.py doc-readme.md "### Option B" > pipx.sh; cat pipx.sh
+          PATH="$HOME/.local/bin:$PATH" bash -e pipx.sh
+          "$(pipx environment --value PIPX_LOCAL_VENVS)/mnemostroma/bin/python" check.py again
+
+      - name: Logs
+        if: always()
+        timeout-minutes: 2
+        run: |
+          journalctl --user -u mnemostroma-daemon --no-pager -n 80 || true
+          tail -n 60 ~/.mnemostroma/daemon.log || true
