@@ -1,4 +1,4 @@
-"""Checks a running Mnemostroma. Usage: check.py first|again (run it with the installed Python)."""
+"""Checks a running Mnemostroma. Usage: check.py first|again|broken|restored (run it with the installed Python)."""
 import asyncio
 import json
 import sys
@@ -17,6 +17,11 @@ HOME = Path.home() / ".mnemostroma"
 NOTES = {
     "ci-heron": ("The heron colony nests near the marsh lighthouse in spring.", "birds nesting by the lighthouse"),
     "ci-bread": ("Sourdough bread needs a twelve hour cold fermentation.", "baking bread with long fermentation"),
+}
+# Written by a version whose search is broken; the queries share no words with them.
+OLD_NOTES = {
+    "ci-luthier": ("The violin maker repaired a cracked spruce soundboard.", "restoring stringed musical instruments"),
+    "ci-glacier": ("Glacier meltwater feeds the turquoise alpine lake.", "where do blue mountain ponds come from"),
 }
 PID_BEFORE = HOME / "ci-first.pid"
 failed = []
@@ -49,8 +54,8 @@ async def step(name, call):
     check(name, ok, info)
 
 
-async def saved():
-    left = set(NOTES)
+async def saved(notes=NOTES):
+    left = set(notes)
     for _ in range(60):
         for note in list(left):
             found = await safe_ipc_call("ctx_get", {"session_id": note}, 30)
@@ -62,8 +67,8 @@ async def saved():
     return not left, sorted(left)
 
 
-async def write():
-    for note, (text, _) in NOTES.items():
+async def write(notes=NOTES):
+    for note, (text, _) in notes.items():
         await safe_ipc_call("observe", {"session_id": note, "text": text, "role": "user"}, 30)
     return True, ""
 
@@ -86,8 +91,24 @@ async def use_mcp(transport):
             return len(tools) == 12 and not reply.isError and "ci-heron" in text, f"{len(tools)} tools"
 
 
+async def search_old():
+    for note, (_, query) in OLD_NOTES.items():
+        found = await safe_ipc_call("ctx_semantic", {"query": query}, 60)
+        ids = [item.get("session_id") for item in found]
+        if note not in ids[:3]:
+            return False, f"{note} not in {ids[:5]}"
+    return True, ""
+
+
 async def main(phase):
     print("version", mnemostroma.__version__, "| python", sys.version.split()[0], "|", sys.platform)
+    if phase == "broken":
+        await step("write old notes", lambda: write(OLD_NOTES))
+        await step("old notes are in memory", lambda: saved(OLD_NOTES))
+        return bool(failed)
+    if phase == "restored":
+        await step("old notes are found by meaning", search_old)
+        return bool(failed)
     deadline = time.monotonic() + 30  # one for all ports: the daemon may still be starting
     for name, port in (("read API", 8762), ("SSE", 8765), ("observe", 8766), ("MCP HTTP", 8768)):
         code = status(f"http://127.0.0.1:{port}/health")

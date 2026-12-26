@@ -234,6 +234,8 @@ jobs:
           ~/.mnemostroma/venv/bin/pip install -q "mnemostroma[all] @ git+https://github.com/GG-QandV/mnemostroma.git@v${{ inputs.start }}"
           ~/.mnemostroma/venv/bin/mnemostroma setup || echo "setup of ${{ inputs.start }}: exit $?"
           ~/.mnemostroma/venv/bin/mnemostroma service install || echo "service install: exit $?"
+          ~/.mnemostroma/venv/bin/mnemostroma on || echo "on: exit $?"
+          ~/.mnemostroma/venv/bin/python3 check.py broken
 
       - name: Commands of the README
         if: ${{ !cancelled() }}
@@ -279,6 +281,14 @@ jobs:
           python3 doc.py doc-quickstart.md "## Update" > update.sh; cat update.sh
           PATH="$HOME/.mnemostroma/venv/bin:$PATH" bash -e update.sh
           ~/.mnemostroma/venv/bin/python3 check.py again
+
+      - name: Notes saved by the older version are found after the documented step
+        if: ${{ !cancelled() && inputs.start != 'clean' }}
+        timeout-minutes: 5
+        run: |
+          python3 doc.py doc-quickstart.md "## Restore search" > restore.sh; cat restore.sh
+          PATH="$HOME/.mnemostroma/venv/bin:$PATH" bash -e restore.sh
+          ~/.mnemostroma/venv/bin/python3 check.py restored
 
       - name: scripts/macos/install.sh over it, the notes stay
         if: ${{ !cancelled() }}
@@ -356,6 +366,8 @@ jobs:
           ~/.mnemostroma/venv/bin/pip install -q "mnemostroma[all] @ git+https://github.com/GG-QandV/mnemostroma.git@v${{ inputs.start }}"
           ~/.mnemostroma/venv/bin/mnemostroma setup || echo "setup of ${{ inputs.start }}: exit $?"
           ~/.mnemostroma/venv/bin/mnemostroma service install || echo "service install: exit $?"
+          ~/.mnemostroma/venv/bin/mnemostroma on || echo "on: exit $?"
+          ~/.mnemostroma/venv/bin/python3 check.py broken
 
       - name: Command of the README (option A)
         if: ${{ !cancelled() }}
@@ -397,6 +409,14 @@ jobs:
           python3 doc.py doc-quickstart.md "## Update" > update.sh; cat update.sh
           PATH="$HOME/.mnemostroma/venv/bin:$PATH" bash -e update.sh
           ~/.mnemostroma/venv/bin/python3 check.py again
+
+      - name: Notes saved by the older version are found after the documented step
+        if: ${{ !cancelled() && inputs.start != 'clean' }}
+        timeout-minutes: 5
+        run: |
+          python3 doc.py doc-quickstart.md "## Restore search" > restore.sh; cat restore.sh
+          PATH="$HOME/.mnemostroma/venv/bin:$PATH" bash -e restore.sh
+          ~/.mnemostroma/venv/bin/python3 check.py restored
 
       - name: Commands of the README with pipx (option B), the notes stay
         if: ${{ !cancelled() }}
