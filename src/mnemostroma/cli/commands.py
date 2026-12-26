@@ -28,6 +28,7 @@ _MNEMO_DIR = Path.home() / ".mnemostroma"
 _PID_FILE  = _MNEMO_DIR / "daemon.pid"
 _READY_FILE = _MNEMO_DIR / "daemon.ready"
 _DAEMON_LOCK = InstanceLock(_MNEMO_DIR / "daemon.lock")
+_SETTLE_SEC = 60  # how long `on` waits for a daemon that is loading or stopping
 _STOP_GRACE_SEC = 30  # a big text in the embedder can delay a clean stop by about 15 s
 _CONFIG_PATH = _MNEMO_DIR / "config.json"
 # A background process must outlive the console that started it.
@@ -754,6 +755,15 @@ def _start_units(units: list[str]) -> None:
     print("    Check: journalctl --user -u mnemostroma-daemon -n 30")
     sys.exit(1)
 
+def _stays(pid: int) -> bool:
+    """False if the running daemon ends: it was stopping. A loading one is waited for."""
+    deadline = _time.monotonic() + _SETTLE_SEC
+    while not _READY_FILE.exists() and _time.monotonic() < deadline:
+        if not _is_our_daemon(pid):
+            return False
+        _time.sleep(0.3)
+    return True
+
 def _start_autostart() -> None:
     """Start the launchd agents or the scheduled tasks and wait until the daemon is ready."""
     _READY_FILE.unlink(missing_ok=True)
@@ -792,7 +802,7 @@ def _cmd_on() -> None:
     
     if master_running:
         pid = _read_pid()
-        if pid:
+        if pid and _stays(pid):
             uptime = _get_uptime(pid)
             print(f"Mnemostroma already running (PID {pid}, uptime {uptime}). Use 'mnemostroma off' to stop.")
             return

@@ -9,6 +9,7 @@
 - Windows: `mnemostroma off` lets the daemon save its queue. Before, it was killed at once.
 - Windows and macOS: `mnemostroma off` also stops the watchdog, which would start the daemon again.
 - Windows: the installer no longer says "Done" after a failure.
+- `mnemostroma on` waits for a daemon that is still stopping and starts a new one. Before, it said "already running" and nothing ran a second later.
 
 ## 2.6.11 — 2026-12-26
 

@@ -214,6 +214,8 @@ async def test_stop_file_stops_only_its_daemon(monkeypatch, tmp_path):
         lifecycle.register_signal_handlers(None)
         await asyncio.Event().wait()
 
+    ready = tmp_path / ".mnemostroma" / "daemon.ready"
+    ready.touch()
     task = asyncio.create_task(daemon())
     lifecycle.stop_file(os.getpid() + 1).touch()
     await asyncio.sleep(0.7)
@@ -221,6 +223,7 @@ async def test_stop_file_stops_only_its_daemon(monkeypatch, tmp_path):
     lifecycle.stop_file(os.getpid()).touch()
     await asyncio.wait([task], timeout=3)
     assert task.cancelled()
+    assert not ready.exists()
     assert not lifecycle.stop_file(os.getpid()).exists()
 
 
@@ -450,3 +453,52 @@ def test_redirected_windows_output_does_not_raise(tmp_path):
     done = subprocess.run([sys.executable, "-c", code], env=env, capture_output=True, timeout=30)
     assert done.returncode == 0, done.stderr
     assert b"? ready" in done.stdout
+
+
+@pytest.mark.parametrize("fate", ["ready", "loads", "stops"])
+def test_on_waits_for_a_daemon_that_is_starting_or_stopping(monkeypatch, tmp_path, capsys, fate):
+    """`on` said "already running" about a daemon that was gone a second later."""
+    ready, started, looks = tmp_path / "ready", [], []
+    if fate == "ready":
+        ready.touch()
+    monkeypatch.setattr(commands, "_READY_FILE", ready)
+    for name in ("_check_environment_ready", "_ensure_manifest"):
+        monkeypatch.setattr(commands, name, lambda *a: None)
+    monkeypatch.setattr(commands, "_find_mnemo_processes", lambda: [])
+    monkeypatch.setattr(commands, "_cmd_cleanup", lambda args: True)
+    monkeypatch.setattr(commands, "_read_pid", lambda: 77)
+    monkeypatch.setattr(commands, "_get_uptime", lambda pid: "1m")
+    monkeypatch.setattr(commands, "_systemd_units", lambda: ["unit"])
+    monkeypatch.setattr(commands, "_start_units", started.append)
+
+    def alive(pid):
+        looks.append(pid)
+        if fate == "loads" and len(looks) == 2:
+            ready.touch()
+        return fate != "stops" or len(looks) < 3
+
+    monkeypatch.setattr(commands, "_is_our_daemon", alive)
+    commands._cmd_on()
+    assert started == ([["unit"]] if fate == "stops" else [])
+    assert ("already running" in capsys.readouterr().out) == (fate != "stops")
+
+
+async def test_a_stopping_daemon_is_not_ready(monkeypatch, tmp_path):
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    ready = tmp_path / ".mnemostroma" / "daemon.ready"
+    ready.parent.mkdir()
+    ready.touch()
+    monkeypatch.setattr(lifecycle, "_terminate_group_children", lambda: None)
+    loop, handlers = asyncio.get_running_loop(), {}
+    monkeypatch.setattr(loop, "add_signal_handler", lambda sig, handler: handlers.update({sig: handler}))
+
+    async def daemon():
+        lifecycle.register_signal_handlers(None)
+        await asyncio.Event().wait()
+
+    task = asyncio.create_task(daemon())
+    await asyncio.sleep(0)
+    assert ready.exists()
+    handlers[signal.SIGTERM]()
+    assert not ready.exists()
+    await asyncio.wait([task], timeout=3)

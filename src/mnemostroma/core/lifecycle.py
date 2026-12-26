@@ -35,6 +35,11 @@ def _terminate_group_children() -> None:
         pass
 
 
+def _no_longer_ready() -> None:
+    """`mnemostroma on` must see that this daemon is on its way out."""
+    (Path.home() / ".mnemostroma" / "daemon.ready").unlink(missing_ok=True)
+
+
 def stop_file(pid: int) -> Path:
     """Windows has no SIGTERM to catch: this file asks the daemon ``pid`` to stop."""
     return Path.home() / ".mnemostroma" / f"daemon.stop.{pid}"
@@ -46,6 +51,7 @@ async def _wait_for_stop_file(main_task: asyncio.Task) -> None:
         await asyncio.sleep(0.5)
     request.unlink(missing_ok=True)
     logger.info("Graceful shutdown triggered via stop file.")
+    _no_longer_ready()
     main_task.cancel()
 
 
@@ -66,6 +72,7 @@ def register_signal_handlers(conductor: "Conductor") -> None:
                 return
             shutting_down = True
             logger.info("Graceful shutdown triggered via signal.")
+            _no_longer_ready()
             _terminate_group_children()
             if main_task:
                 main_task.cancel()
