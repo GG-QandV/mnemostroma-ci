@@ -52,6 +52,11 @@ def test_windows_launcher_reports_a_failure():
     assert after.index("%ERRORLEVEL% NEQ 0") < after.index("exit /b 1") < after.index("Done.")
 
 
+def test_windows_installer_stops_the_daemon_before_pip():
+    text = (ROOT / "scripts" / "install-windows.ps1").read_text(encoding="utf-8")
+    assert text.index("& $venvMnemo off") < text.index("-m venv --clear") < text.index("-m pip install")
+
+
 # ── The local channel ─────────────────────────────────────────────────
 
 @pytest.fixture

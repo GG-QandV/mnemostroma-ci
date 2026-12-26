@@ -1,4 +1,6 @@
-## Unreleased
+## 2.6.12 — 2026-12-26
+
+Installation works again: on every system with fresh libraries, and on Windows and macOS with autostart.
 
 ### Fixed
 - A new installation got `tokenizers` 1.0 and search by meaning failed. The version is limited to below 1.

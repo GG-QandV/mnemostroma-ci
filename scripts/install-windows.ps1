@@ -182,6 +182,14 @@ $manifest.git_version = $gitVer
 Write-Host "  OK Git $gitVer"
 
 
+# An update: a running daemon keeps its library files open, and pip could not replace them.
+if (Test-Path $venvMnemo) {
+    Write-Host ""
+    Write-Host "Stopping the running Mnemostroma..."
+    try { & $venvMnemo off } catch { Write-Host "  WARN $_" }
+}
+
+
 # -- STEP 3: Create venv ------------------------------------------------------
 
 Write-Host ""

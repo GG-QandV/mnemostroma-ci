@@ -1,0 +1,45 @@
+# Quickstart — Mnemostroma v2.6.12
+
+## Install
+
+**Linux**
+
+```bash
+bash <(curl -fsSL https://raw.githubusercontent.com/GG-QandV/mnemostroma/main/scripts/install-daemon.sh)
+```
+
+**macOS** (Python 3.12, 3.13 or 3.14)
+
+```bash
+python3 -m venv ~/.mnemostroma/venv
+~/.mnemostroma/venv/bin/pip install "mnemostroma[all] @ git+https://github.com/GG-QandV/mnemostroma.git@v2.6.12"
+~/.mnemostroma/venv/bin/mnemostroma setup
+~/.mnemostroma/venv/bin/mnemostroma service install
+```
+
+**Windows:** install [Git](https://git-scm.com/download/win), download
+[install-windows.bat](https://raw.githubusercontent.com/GG-QandV/mnemostroma/main/scripts/install-windows.bat),
+right-click it and choose *Run as administrator*.
+
+## Update
+
+Linux and macOS:
+
+```bash
+mnemostroma off
+cp -a ~/.mnemostroma/mnemostroma.db ~/.mnemostroma/mnemostroma.db.bak-2.6.12
+~/.mnemostroma/venv/bin/pip install -U "mnemostroma[all] @ git+https://github.com/GG-QandV/mnemostroma.git@v2.6.12"
+mnemostroma service install
+mnemostroma on
+```
+
+Windows: run the installer again. The memory is kept.
+
+## Check
+
+```bash
+mnemostroma status                          # Daemon: running
+curl -s http://127.0.0.1:8762/health        # "status":"ok"
+```
+
+If `mnemostroma` is not found, use `~/.mnemostroma/venv/bin/mnemostroma`.
