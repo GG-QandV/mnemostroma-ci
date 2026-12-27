@@ -195,7 +195,13 @@ This is not a database with TTL. This is how human memory works.
 
 ## Installation
 
-**Requires Python 3.12, 3.13 or 3.14** (Intel Macs: 3.12 or 3.13)
+**Requires Python 3.12, 3.13 or 3.14** (Intel Macs: 3.12 or 3.13) and git.
+
+**Fedora, RHEL, AlmaLinux, Rocky Linux** (9 or 10): run this first. The Python of the system is too new on Fedora 45 and too old on RHEL 9.
+
+```bash
+sudo dnf install -y git-core python3.14
+```
 
 > **v2.6.13 is stable.** **NEW in v2.5.0:** HTTP Read Adapter (port 8762) — ultra-low latency REST endpoint for CLI/scripts/browsers. See [TRANSPORT_COMPARISON_v2.5.md](./docs/integration/TRANSPORT_COMPARISON_v2.5.md).
 
@@ -211,9 +217,9 @@ bash <(curl -fsSL https://raw.githubusercontent.com/GG-QandV/mnemostroma/main/sc
 
 ---
 
-### Option B — pipx (Ubuntu / Debian / Fedora)
+### Option B — pipx (Ubuntu / Debian)
 
-Isolated install for PEP 668 systems. Recommended for most users:
+Isolated install for PEP 668 systems. On Fedora and RHEL use Option A:
 
 ```bash
 # Install pipx if missing
@@ -310,6 +316,7 @@ py -3.12 -m venv "$env:USERPROFILE\.mnemostroma\venv"
 > [!IMPORTANT]
 > **Linux Tray Dependencies:**
 > Native tray support requires: `sudo apt install python3-gi gir1.2-appindicator3-0.1`.
+> On Fedora and RHEL: `sudo dnf install libglvnd-glx libglvnd-egl fontconfig libxkbcommon-x11 xcb-util-cursor xcb-util-keysyms xcb-util-wm`. GNOME shows tray icons only with the extension `gnome-shell-extension-appindicator`.
 > Without these, the `tray` command will fall back to PyQt6 or provide an error message.
 
 ---
@@ -329,7 +336,7 @@ py -3.12 -m venv "$env:USERPROFILE\.mnemostroma\venv"
 Use **Option A** or **Option B**. Do not use `pip install` on modern Ubuntu/Debian.
 
 **`tray` command fails**
-Ensure you installed with `[all]` or `[tray]`. On Linux, verify `python3-gi` is installed.
+Ensure you installed with `[all]` or `[tray]`. On Linux, check the system packages above.
 
 **`mnemostroma: command not found`**
 Ensure your PATH is updated (run `pipx ensurepath` or `source ~/.bashrc`).

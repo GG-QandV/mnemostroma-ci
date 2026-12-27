@@ -33,3 +33,13 @@ Follow `UPGRADE.md`. The database format does not change. Two things to know bef
 ```bash
 mnemostroma db-dump-time 24
 ```
+
+## Tests
+
+The published commands were run on temporary machines: Windows Server 2025, Windows 11 (ARM), macOS 15 on
+Apple Silicon and Intel, Ubuntu 24.04. On each of them the daemon made a copy after the start, and with two old
+copies present it made a new one and deleted the oldest. Updating from 2.6.12 was checked on Windows Server,
+macOS on Apple Silicon and Ubuntu. The checks are public: https://github.com/GG-QandV/mnemostroma-ci
+
+**Not tested:** a full day between two copies on a running system (only with a simulated clock), Windows 10,
+start after a real reboot.
