@@ -15,7 +15,7 @@ on:
       start:
         description: What is installed before
         type: choice
-        options: [clean, 2.6.11, 2.6.12]
+        options: [clean, 2.6.11, 2.6.12, 2.6.13]
 
 permissions:
   contents: read
