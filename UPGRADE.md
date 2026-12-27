@@ -1,8 +1,11 @@
-## Upgrading to v2.6.13 (Current)
+## Upgrading to v2.6.14 (Current)
 
 ### What changed for you
 
-New in v2.6.13:
+New in v2.6.14: the installation on Fedora, RHEL, AlmaLinux and Rocky Linux is documented. If Mnemostroma
+already runs, nothing changes for you.
+
+If you come from v2.6.12 or earlier, also:
 
 - **Only the last two automatic copies of the database are kept.** About a minute after the first start
   the older ones are deleted: files named `mnemo_<date>_<time>.db` in `~/.mnemostroma/backups`. Move a copy
@@ -48,8 +51,8 @@ Back up first, then update the package and the service files:
 ```bash
 mnemostroma tunnel stop
 mnemostroma off
-cp -a ~/.mnemostroma/mnemostroma.db ~/.mnemostroma/mnemostroma.db.bak-2.6.13
-~/.mnemostroma/venv/bin/pip install -U "mnemostroma @ git+https://github.com/GG-QandV/mnemostroma.git@v2.6.13"
+cp -a ~/.mnemostroma/mnemostroma.db ~/.mnemostroma/mnemostroma.db.bak-2.6.14
+~/.mnemostroma/venv/bin/pip install -U "mnemostroma @ git+https://github.com/GG-QandV/mnemostroma.git@v2.6.14"
 mnemostroma service install     # keeps a .bak of unit files that differ
 mnemostroma db-dump-time 24     # one copy of the database a day
 mnemostroma on

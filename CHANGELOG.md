@@ -1,3 +1,12 @@
+## 2.6.14 — 2026-12-27
+
+Installation on Fedora and the RHEL family.
+
+### Fixed
+- The README had no working commands for Fedora 45 and RHEL 9: their system Python (3.15 and 3.9) is not supported. It now names the packages: `sudo dnf install -y git-core python3.14`.
+- The Linux installer says which command to run if git or a supported Python is missing.
+- The hint about the system libraries of the tray icon names the packages for `dnf`, not only for `apt`.
+
 ## 2.6.13 — 2026-12-26
 
 The daily copy of the database is made reliably.
