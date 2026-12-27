@@ -7,7 +7,7 @@ on:
       system:
         description: System to check
         type: choice
-        options: [windows, windows-11, macos, macos-intel, linux]
+        options: [windows, windows-11, macos, macos-intel, linux, fedora, almalinux-10, almalinux-9]
       source:
         description: What to install
         type: choice
@@ -344,19 +344,25 @@ jobs:
           for f in daemon.log proxy.log watchdog.log; do echo "===== $f"; tail -n 80 ~/.mnemostroma/$f 2>/dev/null || true; done
 
   linux:
-    if: inputs.system == 'linux'
+    if: contains(fromJSON('["linux", "fedora", "almalinux-10", "almalinux-9"]'), inputs.system)
     runs-on: ubuntu-24.04
     timeout-minutes: 50
     defaults:
       run:
-        shell: bash
+        # Ubuntu is the machine itself; the systems with dnf run in a container on it
+        shell: ${{ inputs.system == 'linux' && 'bash --noprofile --norc -eo pipefail {0}' || 'bash dnf/inside.sh {0}' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
-      - name: Where the files come from
+      - name: Container with systemd
+        if: inputs.system != 'linux'
         shell: bash
+        timeout-minutes: 5
+        run: bash dnf/start.sh ${{ inputs.system }}
+
+      - name: Where the files come from
         run: |
           main=https://github.com/GG-QandV/mnemostroma.git
           if [ "${{ inputs.source }}" = candidate ]; then
@@ -388,11 +394,20 @@ jobs:
           echo "XDG_RUNTIME_DIR=/run/user/$(id -u)" >> "$GITHUB_ENV"
           echo "DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$(id -u)/bus" >> "$GITHUB_ENV"
 
+      - name: Packages the README names for dnf
+        if: inputs.system != 'linux'
+        timeout-minutes: 5
+        run: |
+          sudo dnf -q -y remove git-core
+          python3 doc.py doc-readme.md "**Fedora, RHEL" > packages.sh; cat packages.sh
+          bash -e packages.sh
+          echo "PY=python3.14" >> "$GITHUB_ENV"
+
       - name: Older version first
         if: inputs.start != 'clean'
         timeout-minutes: 8
         run: |
-          python3 -m venv ~/.mnemostroma/venv
+          ${PY:-python3} -m venv ~/.mnemostroma/venv
           ~/.mnemostroma/venv/bin/pip install -q "mnemostroma[all] @ git+https://github.com/GG-QandV/mnemostroma.git@v${{ inputs.start }}"
           ~/.mnemostroma/venv/bin/mnemostroma setup || echo "setup of ${{ inputs.start }}: exit $?"
           ~/.mnemostroma/venv/bin/mnemostroma service install || echo "service install: exit $?"
@@ -461,7 +476,7 @@ jobs:
           ~/.mnemostroma/venv/bin/python3 check.py restored
 
       - name: Commands of the README with pipx (option B), the notes stay
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && inputs.system == 'linux' }}
         timeout-minutes: 12
         run: |
           ~/.mnemostroma/venv/bin/mnemostroma off

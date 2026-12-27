@@ -1,0 +1,10 @@
+# A Fedora or RHEL system with systemd and a user, as after an installation.
+ARG BASE
+FROM ${BASE}
+ARG UID
+RUN dnf -q -y install systemd dbus-daemon sudo tar procps-ng iproute python3 git-core && dnf clean all
+# the images of the RHEL family switch the login service off
+RUN rm -f /etc/systemd/system/systemd-logind.service
+RUN useradd -m -u ${UID} ci && echo 'ci ALL=(ALL) NOPASSWD: ALL' > /etc/sudoers.d/ci
+STOPSIGNAL SIGRTMIN+3
+CMD ["/sbin/init"]
