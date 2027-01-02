@@ -1,5 +1,6 @@
 """Checks a running Mnemostroma. Usage: check.py first|again|copies-first|copies-again|broken|restored|idle-set|idle (run it with the installed Python)."""
 import asyncio
+import ctypes
 import json
 import os
 import shutil
@@ -153,7 +154,13 @@ async def idle():
     daemon = psutil.Process(int((HOME / "daemon.pid").read_text()))
 
     def megabytes():
-        return daemon.memory_info().rss // 2**20
+        rss = daemon.memory_info().rss // 2**20
+        if sys.platform != "darwin":
+            return rss
+        # RSS counts pages that are free for the system already; Activity Monitor shows the footprint
+        usage = (ctypes.c_uint8 * 1024)()
+        ctypes.CDLL(None).proc_pid_rusage(daemon.pid, 0, usage)
+        return f"{ctypes.c_uint64.from_buffer(usage, 72).value // 2**20} (RSS {rss})"
 
     def released():
         log = HOME / "daemon.log"
