@@ -103,9 +103,9 @@ jobs:
           $t | ForEach-Object { "$($_.TaskName): $($_.State)" }
           $p = @(Get-CimInstance Win32_Process -Filter "Name like 'python%'" | ForEach-Object { $_.CommandLine })
           $p
-          $missing = @('mnemostroma run', 'integration.http_proxy', 'mnemostroma.watchdog', 'mnemostroma tray') | Where-Object { -not ($p -match [regex]::Escape($_)) }
-          "tasks: $($t.Count) of 3, missing processes: $($missing -join ', ')"
-          if ($t.Count -ne 3 -or $missing) { exit 1 }
+          $missing = @('mnemostroma run', 'integration.direct_line', 'integration.http_proxy', 'mnemostroma.watchdog', 'mnemostroma tray') | Where-Object { -not ($p -match [regex]::Escape($_)) }
+          "tasks: $($t.Count) of 4, missing processes: $($missing -join ', ')"
+          if ($t.Count -ne 4 -or $missing) { exit 1 }
 
       - name: Memory works
         if: ${{ !cancelled() }}
