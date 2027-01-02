@@ -15,7 +15,7 @@ on:
       start:
         description: What is installed before
         type: choice
-        options: [clean, 2.6.11, 2.6.12, 2.6.13]
+        options: [clean, 2.6.11, 2.6.12, 2.6.13, 2.7.0]
 
 permissions:
   contents: read
@@ -135,6 +135,18 @@ jobs:
           "on: $LASTEXITCODE"
           & "$env:USERPROFILE\.mnemostroma\venv\Scripts\python.exe" check.py again
           if ($LASTEXITCODE -ne 0 -or $left -ne 0) { exit 1 }
+
+      - name: The idle model leaves the memory and comes back
+        if: ${{ !cancelled() }}
+        timeout-minutes: 7
+        run: |
+          $bin = "$env:USERPROFILE\.mnemostroma\venv\Scripts"
+          & "$bin\python.exe" check.py idle-set
+          & "$bin\mnemostroma.exe" off
+          & "$bin\mnemostroma.exe" on
+          Start-Sleep 20
+          & "$bin\python.exe" check.py idle
+          exit $LASTEXITCODE
 
       - name: Update by running install-windows.bat again, the notes stay
         if: ${{ !cancelled() }}
@@ -298,6 +310,17 @@ jobs:
           ~/.mnemostroma/venv/bin/python3 check.py again
           [ -z "${left:-}" ]
 
+      - name: The idle model leaves the memory and comes back
+        if: ${{ !cancelled() }}
+        timeout-minutes: 7
+        run: |
+          ~/.mnemostroma/venv/bin/python3 check.py idle-set
+          ~/.mnemostroma/venv/bin/mnemostroma off
+          sleep 2
+          ~/.mnemostroma/venv/bin/mnemostroma on
+          sleep 20
+          ~/.mnemostroma/venv/bin/python3 check.py idle
+
       - name: Update with the commands of the QUICKSTART, the notes stay
         if: ${{ !cancelled() }}
         timeout-minutes: 8
@@ -452,6 +475,17 @@ jobs:
           ~/.mnemostroma/venv/bin/mnemostroma on
           ~/.mnemostroma/venv/bin/python3 check.py again
           [ -z "${left:-}" ]
+
+      - name: The idle model leaves the memory and comes back
+        if: ${{ !cancelled() }}
+        timeout-minutes: 7
+        run: |
+          ~/.mnemostroma/venv/bin/python3 check.py idle-set
+          ~/.mnemostroma/venv/bin/mnemostroma off
+          sleep 2
+          ~/.mnemostroma/venv/bin/mnemostroma on
+          sleep 20
+          ~/.mnemostroma/venv/bin/python3 check.py idle
 
       - name: Update with the commands of the QUICKSTART, the notes stay
         if: ${{ !cancelled() }}

@@ -1,9 +1,10 @@
-"""Checks a running Mnemostroma. Usage: check.py first|again|copies-first|copies-again|broken|restored (run it with the installed Python)."""
+"""Checks a running Mnemostroma. Usage: check.py first|again|copies-first|copies-again|broken|restored|idle-set|idle (run it with the installed Python)."""
 import asyncio
 import json
 import os
 import shutil
 import sqlite3
+import subprocess
 import sys
 import time
 import urllib.error
@@ -27,6 +28,7 @@ OLD_NOTES = {
     "ci-luthier": ("The violin maker repaired a cracked spruce soundboard.", "restoring stringed musical instruments"),
     "ci-glacier": ("Glacier meltwater feeds the turquoise alpine lake.", "where do blue mountain ponds come from"),
 }
+IDLE_NOTES = {"ci-idle": ("Maria Keller moved the observatory to Lisbon on 12 March 2026.", "relocating the telescope building")}
 PID_BEFORE = HOME / "ci-first.pid"
 failed = []
 
@@ -138,10 +140,58 @@ async def copies(phase):
     check("one copy a day", hours == 24, hours)
 
 
+def set_idle_minutes(minutes):
+    path = HOME / "config.json"
+    config = json.loads(path.read_text(encoding="utf-8"))
+    config.setdefault("resources", {})["ner_idle_unload_min"] = minutes
+    path.write_text(json.dumps(config, indent=2, ensure_ascii=False), encoding="utf-8")
+
+
+async def idle():
+    """The NER model leaves the memory of the daemon after a minute and comes back with the next note."""
+    import psutil
+    daemon = psutil.Process(int((HOME / "daemon.pid").read_text()))
+
+    def megabytes():
+        return daemon.memory_info().rss // 2**20
+
+    def released():
+        log = HOME / "daemon.log"
+        if log.exists():
+            text = log.read_text(encoding="utf-8", errors="replace")
+        else:  # systemd keeps it
+            text = subprocess.run(["journalctl", "--user", "-u", "mnemostroma-daemon", "--no-pager"],
+                                  capture_output=True, text=True).stdout
+        return text.count("gliner.release")
+
+    before = released()
+    await step("write before the pause", write)
+    await asyncio.sleep(15)
+    loaded, deadline = megabytes(), time.monotonic() + 200
+    while released() == before and time.monotonic() < deadline:
+        await asyncio.sleep(2)
+    check("the idle model is released", released() > before)
+    await asyncio.sleep(3)
+    without = megabytes()
+    await step("search while it is released", search)
+    await step("write after the pause", lambda: write(IDLE_NOTES))
+    await step("the new note is in memory", lambda: saved(IDLE_NOTES))
+    await asyncio.sleep(5)
+    print(f"memory of the daemon, MB: {loaded} loaded, {without} released, {megabytes()} loaded again", flush=True)
+    check("the same daemon", daemon.is_running() and str(daemon.pid) == (HOME / "daemon.pid").read_text().strip())
+
+
 async def main(phase):
     print("version", mnemostroma.__version__, "| python", sys.version.split()[0], "|", sys.platform)
     if phase.startswith("copies"):
         await copies(phase)
+        return bool(failed)
+    if phase == "idle-set":
+        set_idle_minutes(1)
+        return False
+    if phase == "idle":
+        await idle()
+        set_idle_minutes(10)
         return bool(failed)
     if phase == "broken":
         await step("write old notes", lambda: write(OLD_NOTES))
