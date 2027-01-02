@@ -20,12 +20,18 @@ _LARGE_BLOCK = 1024 * 1024
 
 
 def return_free_memory() -> None:
-    """Give what a released model has left in the pools of glibc back to the system."""
-    if sys.platform.startswith("linux"):
-        try:
+    """Give what a released model has left in the pools of the allocator back to the system."""
+    try:
+        if sys.platform.startswith("linux"):
             ctypes.CDLL(None).malloc_trim(0)
-        except (OSError, AttributeError):
-            pass  # musl has no such call and no such pools
+        elif sys.platform == "darwin":
+            # The pages are free for the system already, but they stay in the RSS, by which the
+            # Dissolver evicts sessions: on Apple Silicon 300 MB, and more with every release.
+            relief = ctypes.CDLL(None).malloc_zone_pressure_relief
+            relief.argtypes, relief.restype = [ctypes.c_void_p, ctypes.c_size_t], ctypes.c_size_t
+            relief(None, 0)
+    except (OSError, AttributeError):
+        pass  # musl has no such call and no such pools
 
 
 def return_large_blocks() -> bool:
