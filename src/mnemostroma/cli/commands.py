@@ -425,6 +425,7 @@ def _install_models(manifest_path: Path, force: bool = False):
         print("       Run: pip install huggingface-hub")
         sys.exit(1)
 
+    from mnemostroma.models.integrity import recorded_hashes, sha256_of
     manifest = _load_manifest(manifest_path)
     bundles = manifest.get("download_bundles", {})
 
@@ -451,6 +452,7 @@ def _install_models(manifest_path: Path, force: bool = False):
 
         print(f"  [{name}]  {description}  (~{size_mb} MB)")
 
+        hashes = recorded_hashes(bundle)
         if files and not force and all((local_dir / f).exists() for f in files):
             print("    ✓ already installed, skipping\n")
             continue
@@ -475,7 +477,12 @@ def _install_models(manifest_path: Path, force: bool = False):
                     subfolder=hf_subfolder,
                     filename=hf_filename,
                     local_dir=str(local_dir),
+                    revision=bundle.get("revision"),
+                    force_download=dest.exists(),
                 )
+                if filename in hashes and sha256_of(dest) != hashes[filename]:
+                    dest.unlink()
+                    raise RuntimeError("the file is not the published one, removed")
                 print("done")
             except Exception as e:
                 err_msg = str(e)
@@ -491,11 +498,11 @@ def _install_models(manifest_path: Path, force: bool = False):
     if errors:
         sys.exit(1)
 
-def _write_claude_wrapper(wrapper_path: Path, ca_cert: Path) -> None:
+def _write_claude_wrapper(wrapper_path: Path, authority: Path) -> None:
     """Тонкая обёртка над setup.claude_wrapper — логика лаунчера живёт там."""
     from mnemostroma.setup.claude_wrapper import write_claude_wrapper
 
-    write_claude_wrapper(wrapper_path, ca_cert)
+    write_claude_wrapper(wrapper_path, authority)
 
 
 # ---------------------------------------------------------------------------
@@ -541,20 +548,19 @@ def _cmd_setup() -> None:
 
     try:
         from mnemostroma.setup.tls import generate_passthrough_tls
-        ca_cert, _, _ = generate_passthrough_tls(_MNEMO_DIR)
-        _write_claude_wrapper(_LOCAL_BIN_DIR / "mnemo", ca_cert)
+        generate_passthrough_tls(_MNEMO_DIR)
+        from mnemostroma.setup.claude_cert import claude_certificate
+        _write_claude_wrapper(_LOCAL_BIN_DIR / "mnemo", claude_certificate(_MNEMO_DIR)[0])
     except Exception as e:
         print(f"⚠ Claude wrapper not installed: {e}")
 
-    if shutil.which("opencode"):
-        try:
-            from mnemostroma.setup.mitm_ca import generate_mitm_ca
-            from mnemostroma.setup.opencode_wrapper import write_opencode_wrapper
+    try:
+        from mnemostroma.setup.opencode_wrapper import replace_opencode_wrapper
 
-            mitm_ca_cert, _ = generate_mitm_ca(_MNEMO_DIR)
-            write_opencode_wrapper(_LOCAL_BIN_DIR / "mnemo-opencode", mitm_ca_cert, port=8764)
-        except Exception as e:
-            print(f"⚠ opencode wrapper not installed: {e}")
+        if replace_opencode_wrapper(_LOCAL_BIN_DIR / "mnemo-opencode"):
+            print("  ✓ mnemo-opencode now starts opencode directly")
+    except Exception as e:
+        print(f"⚠ old opencode wrapper not replaced: {e}")
 
     # systemd unit installation is NOT done here — use `mnemostroma service install`.
     # Separation of concerns: setup = config+models+TLS, service install = OS integration.
@@ -739,7 +745,7 @@ def _systemd_units() -> list[str]:
         return []
     if not (unit_dir / "mnemostroma-daemon.service").exists():
         return []
-    names = ("daemon", "proxy", "ui", "watchdog")
+    names = ("daemon", "direct", "proxy", "ui", "watchdog")
     return [f"mnemostroma-{n}.service" for n in names if (unit_dir / f"mnemostroma-{n}.service").exists()]
 
 def _systemctl(*args: str) -> subprocess.CompletedProcess:
@@ -854,16 +860,57 @@ def _cmd_on() -> None:
         print("  ✗ Daemon exited — see ~/.mnemostroma/daemon.log")
         sys.exit(1)
 
+def _claude_uses_proxy() -> bool:
+    from mnemostroma.setup.claude_settings import is_on, settings_file
+    return is_on(settings_file())
+
+def _cmd_claude(action: str) -> None:
+    from mnemostroma.integration.direct_line import is_direct
+    from mnemostroma.setup import claude_settings
+    from mnemostroma.setup.claude_cert import claude_certificate
+    from mnemostroma.watchdog import _proxy_healthy
+    settings, memory = claude_settings.settings_file(), _MNEMO_DIR / "claude_settings_before.json"
+    try:
+        if action == "on":
+            if not asyncio.run(_proxy_healthy(5)):
+                print("✗ The proxy on port 8767 does not answer, nothing was changed.")
+                print("  Start it first: mnemostroma on")
+                sys.exit(1)
+            claude_settings.turn_on(settings, memory, claude_certificate(_MNEMO_DIR)[0])
+            print("✓ Claude Code goes through Mnemostroma and is recorded. Start its sessions anew.")
+            print("  If it loses its connection: mnemostroma claude off")
+        elif action == "off":
+            claude_settings.turn_off(settings, memory)
+            print("✓ Claude Code connects directly and is not recorded. Start its sessions anew.")
+        else:
+            on = claude_settings.is_on(settings)
+            print(f"Claude Code goes through Mnemostroma: {'yes' if on else 'no'}")
+            if on and not asyncio.run(_proxy_healthy(5)):
+                if is_direct():
+                    print("✗ The proxy is down. Claude Code is connected directly and is not recorded.")
+                    print("  Why: journalctl --user -u mnemostroma-proxy -n 30")
+                    sys.exit(1)
+                print("✗ The proxy does not answer, Claude Code has no connection.")
+                print("  Start it: mnemostroma on, or connect directly: mnemostroma claude off")
+                sys.exit(1)
+    except claude_settings.SettingsError as e:
+        print(f"✗ {e}")
+        sys.exit(1)
+
 def _cmd_off() -> None:
     pid = _read_pid()
     units = _systemd_units()
+    services = autostart.installed()
+    kept = ("proxy", "direct") if (units or services) and _claude_uses_proxy() else ()
+    units = [u for u in units if u not in [f"mnemostroma-{name}.service" for name in kept]]
+    if kept:
+        print("The proxy keeps running: Claude Code is connected through it (mnemostroma claude off).")
     if units:
         # The watchdog goes first, or it would bring the daemon back.
         result = _systemctl("stop", *reversed(units))
         if result.returncode != 0:
             print(f"systemctl stop failed: {result.stderr.strip()}")
-    services = autostart.installed()
-    if services and not autostart.stop_helpers():
+    if services and not autostart.stop_helpers(kept):
         print("  ⚠ The watchdog or the proxy did not stop.")
     if services and sys.platform == "darwin" and not autostart.stop_daemon():
         print("  ⚠ launchd did not stop the daemon.")
@@ -924,6 +971,7 @@ Commands:
   cleanup          Kill stale daemon processes
   install-models   Download/update ML models [--force]
   install-extension Extract browser extension locally
+  principles       Show what is held as a principle | lower <id>
   db-dump-time     Set backup interval in hours
 """)
 
@@ -1091,6 +1139,16 @@ def _cmd_config_set(key: str, value_str: str) -> None:
     _time.sleep(1)
     _cmd_on()
 
+def _cmd_principles(opts: argparse.Namespace) -> None:
+    from mnemostroma.tools.principles import lower, show
+    db_path = _MNEMO_DIR / "mnemostroma.db"
+    if not db_path.exists():
+        print(f"No database at {db_path}")
+        sys.exit(1)
+    code = lower(db_path, opts.id) if opts.action == "lower" else show(db_path)
+    if code:
+        sys.exit(code)
+
 def _cmd_db_dump_time(args: list) -> None:
     """Set backup_interval_hours in config.json."""
     if not args:
@@ -1142,6 +1200,7 @@ def _cmd_service_linux(component: str | None = None) -> bool:
     units = [
         "mnemostroma-daemon.service",
         "mnemostroma-proxy.service",
+        "mnemostroma-direct.service",
         "mnemostroma-watchdog.service",
         "mnemostroma-ui.service",
         # "mnemostroma-sse.service",  # REMOVED: SSE embedded in daemon (see SPEC_sse_daemon_embed_v1.1)
@@ -1246,6 +1305,7 @@ def _cmd_service(component: str | None = None) -> None:
     elif os_name in ("Darwin", "Windows"):
         # A daemon started by hand would keep the service's daemon from starting.
         _cmd_off()
+        autostart.stop_helpers()  # also what `off` leaves to Claude Code: it runs the old code
         ok = autostart.install()
         _cmd_on()
         if ok:
@@ -1520,10 +1580,12 @@ _COMMAND_HELP = {
     "http": "Start the MCP HTTP adapter",
     "http-read": "Start the HTTP read adapter",
     "service": "Install system services",
+    "claude": "Record Claude Code: on, off, status",
     "config": "Show or change config.json",
     "tray": "System tray icon",
     "watch": "Live session viewer",
     "logs": "Analyze recent logs",
+    "principles": "Show what the memory holds as principles, or lower one",
     "db-dump-time": "Set the backup interval",
     "cleanup": "Kill stale daemon processes",
     "install-extension": "Extract the browser extension",
@@ -1544,6 +1606,8 @@ def _parse_command_args(command: str, cargs: list) -> argparse.Namespace:
     elif command == "service":
         parser.add_argument("action", nargs="?", choices=["install"], default="install")
         parser.add_argument("--component", choices=["tunnel"], help="install only this component")
+    elif command == "claude":
+        parser.add_argument("action", nargs="?", choices=["on", "off", "status"], default="status")
     elif command == "config":
         actions = parser.add_subparsers(dest="action")
         actions.add_parser("list", help="print config.json", allow_abbrev=False)
@@ -1556,6 +1620,10 @@ def _parse_command_args(command: str, cargs: list) -> argparse.Namespace:
     elif command == "logs":
         parser.add_argument("--days", type=int, default=7)
         parser.add_argument("--json", action="store_true")
+    elif command == "principles":
+        actions = parser.add_subparsers(dest="action")
+        lower = actions.add_parser("lower", help="make it an ordinary note; stop the daemon first", allow_abbrev=False)
+        lower.add_argument("id")
     elif command == "db-dump-time":
         parser.add_argument("hours", nargs="?", type=int)
     elif command == "cleanup":
@@ -1622,6 +1690,7 @@ def dispatch(args_namespace: argparse.Namespace) -> None:
             pass
     elif command == "service": _cmd_service(opts.component)
     elif command == "tunnel": _cmd_tunnel(cargs)  # PATCH-2026-05-17
+    elif command == "claude": _cmd_claude(opts.action)
     elif command == "config":
         _handle_config([a for a in (opts.action, getattr(opts, "key", None), getattr(opts, "value", None)) if a is not None])
     elif command == "tray":
@@ -1674,6 +1743,7 @@ def dispatch(args_namespace: argparse.Namespace) -> None:
         from mnemostroma.tools.watch import run_watch
         db_path = _MNEMO_DIR / "logs.db"
         run_watch(db_path)
+    elif command == "principles": _cmd_principles(opts)
     elif command == "db-dump-time": _cmd_db_dump_time([] if opts.hours is None else [str(opts.hours)])
     elif command == "cleanup": _cmd_cleanup(cargs)
     elif command == "install-extension": _cmd_install_extension()

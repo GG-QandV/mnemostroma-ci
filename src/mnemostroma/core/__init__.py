@@ -4,6 +4,7 @@ Contains bootstrap, lifecycle, and monitoring logic extracted from main.py.
 # SPDX-License-Identifier: FSL-1.1-MIT
 import asyncio
 import logging
+from collections import deque
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Dict, List, Optional
@@ -116,10 +117,13 @@ class ModelRegistry:
                 raise RuntimeError("models manifest entry 'ner' has no tokenizer_path")
             path = self._resolve_model_path(m_def.path)
             tok_path = self._resolve_model_path(m_def.tokenizer_path)
+            # Without a limit ONNX Runtime takes every core: slower, and five times the CPU time.
+            threads = {"intra_threads": self.config.resources.onnx_intra_threads} if m_def.engine == "gliner" else {}
             self._ner = GLiNERObserver(
                 path,
                 tok_path,
                 engine=m_def.engine,
+                **threads,
                 entity_types=m_def.entity_types,
                 graph_optimization_level=m_def.graph_optimization_level,
                 disable_prepacking=m_def.disable_prepacking,
@@ -138,6 +142,10 @@ class ModelRegistry:
             tok_path = self._resolve_model_path(m_def.tokenizer_path)
             self._reranker = TinyBERTReranker(path, tok_path)
         return self._reranker
+
+    def release_idle_ner(self, seconds: float) -> bool:
+        """Free the NER model if it was not used for ``seconds``. Never loads it."""
+        return self._ner is not None and self._ner.release_if_idle(seconds)
 
     def close(self):
         """Release all engine resources."""
@@ -214,6 +222,7 @@ class SystemContext:
 
     # Anchor vectors for marker() classification — pre-warmed at bootstrap (§ 2.3)
     anchor_vectors: dict[str, Any] = field(default_factory=dict)
+    rule_weights: tuple[Any, float] | None = None  # observer/principles.py
 
     # Onboarding calibration collector
     calibration: Any | None = None
@@ -225,7 +234,6 @@ class SystemContext:
     feedback_tracker: Optional['ImplicitFeedbackTracker'] = None
     
     # Urgency Pulse cache (session_id -> last known level)
-    urgency_level_cache: dict[str, str] = field(default_factory=dict)
 
     # ONNX model memory baseline. `onnx_baseline_mb` holds the *process* part only
     # (interpreter, indices, caches); model weights are tracked separately by
@@ -235,29 +243,11 @@ class SystemContext:
     onnx_baseline_mb: float = 0.0
     onnx_baseline_ready: bool = False
 
-    # Session Closure Trigger cooldown
-    closure_cooldown_until: float = 0.0
-
-    # Last user message text (Phase 11.A/G)
-    last_message_text: str = ""
-
     # GAP 2: Session IDs injected into last LLM prompt — consumed by ImplicitFeedbackTracker
     _last_injected_ids: list[str] = field(default_factory=list)
 
-    # Phase 11.A/C: Associative Surfacing + Anchor Guardian queues
-    surfaced_queue: list[Any] = field(default_factory=list)
-    subconscious_signals: list[Any] = field(default_factory=list)
-    conflict_warnings: list[Any] = field(default_factory=list)
-    recently_warned: dict[str, float] = field(default_factory=dict)  # anchor_id → timestamp
-
-    # Phase 11.E: Open Loop Detector
-    open_loops_queue: list[Any] = field(default_factory=list)
-    recently_looped: dict[str, float] = field(default_factory=dict)  # anchor_id → timestamp
-
-    # Phase 11.D: Precision Guard
-    # key: (type, context_tag) → {value, session_id, stored_at}
-    precision_ram: dict[tuple, dict[str, Any]] = field(default_factory=dict)
-    precision_warnings: list[Any] = field(default_factory=list)
+    # One per message; ConductorProxy.inject() takes them, and it may never be called.
+    subconscious_signals: deque[Any] = field(default_factory=lambda: deque(maxlen=50))
 
     # session_id -> labels of its chunk vectors (E-2, D2). Separate from sid_to_id,
     # which stays 1:1 and holds the summary vector's label.

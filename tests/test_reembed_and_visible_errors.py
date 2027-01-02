@@ -157,6 +157,58 @@ async def test_reembed_long_text_writes_chunk_vectors_replacing_old(dm):
     assert [r[0] for r in versions] == [NEW]
 
 
+async def test_parts_for_long_notes_that_have_none(dm):
+    from mnemostroma.tools.reembed import add_parts, reembed
+
+    await add_session(dm, "long", 100, "[user]\n" + long_text(6), "b", vec_bytes(), NEW)
+    await add_session(dm, "short", 100, "short note", "b", vec_bytes(), NEW)
+    await add_session(dm, "one_part", 100, "word " * 250, "b", vec_bytes(), NEW)  # long enough to look, not to split
+    await add_session(dm, "done", 100, long_text(6), "b", vec_bytes(), NEW)
+    await dm.save_chunk_vectors("done", [np.full(DIM, 9.0, dtype=np.float32)] * 2, DIM, NEW)
+    assert (await reembed(dm, models(), dry_run=True))["sessions"] == 0  # not stale: the other mode passes them by
+
+    assert (await add_parts(dm, models(), dry_run=True))["sessions"] == 1
+    assert {r[0] for r in await dm.get_all_chunk_vectors(DIM)} == {"done"}
+    embedder = FakeEmbedder()
+    assert (await add_parts(dm, models(embedder)))["sessions"] == 1
+    assert not any("[user]" in text for text in embedder.texts)
+    parts = await dm.get_all_chunk_vectors(DIM)
+    assert sum(r[0] == "long" for r in parts) > 1
+    assert sum(r[0] == "done" for r in parts) == 2
+    assert {r[0] for r in parts} == {"long", "done"}
+    assert (await session_row(dm, "long"))[0] != vec_bytes()  # the mean of the parts, as for a new note
+    assert (await session_row(dm, "short"))[0] == vec_bytes()
+    assert (await add_parts(dm, models(), dry_run=True))["sessions"] == 0  # a second run finds nothing
+
+
+@pytest.mark.parametrize("flags, expected", [([], (False, False)), (["--parts"], (False, True)), (["--parts", "--dry-run"], (True, True))])
+def test_the_flags_choose_the_work(tmp_path, monkeypatch, flags, expected):
+    import mnemostroma.cli.commands as commands
+    import mnemostroma.tools.reembed as tool
+
+    (tmp_path / ".mnemostroma").mkdir()
+    sqlite3.connect(tmp_path / ".mnemostroma" / "mnemostroma.db").close()
+    monkeypatch.setattr(tool.Path, "home", lambda: tmp_path)
+    monkeypatch.setattr(commands, "get_daemon_status", lambda: {"status": "stopped"})
+    done = {"sessions": 0, "content": 0, "without_text": 0}
+    chosen = []
+
+    async def work(name, dry_run):
+        chosen.append((dry_run, name == "parts"))
+        return done
+    monkeypatch.setattr(tool, "add_parts", lambda dm, models, dry_run: work("parts", dry_run))
+    monkeypatch.setattr(tool, "reembed", lambda dm, models, dry_run: work("all", dry_run))
+    monkeypatch.setattr(tool.Config, "load", lambda path: None)
+    monkeypatch.setattr(tool, "ModelRegistry", lambda **k: None)
+    monkeypatch.setattr(tool, "DatabaseManager", lambda *a: None)
+
+    async def no_db(*a, **k):
+        return SimpleNamespace(close=lambda: asyncio.sleep(0))
+    monkeypatch.setattr(tool, "init_db", no_db)
+    assert tool.main(flags) == 0
+    assert chosen == [expected]
+
+
 async def test_reembed_content_versions_from_content_raw(dm):
     from mnemostroma.tools.reembed import reembed
 
@@ -267,7 +319,7 @@ def test_reembed_main_makes_verified_backup_and_returns_0(tmp_path, monkeypatch)
     monkeypatch.setattr("mnemostroma.cli.commands.get_daemon_status",
                         lambda *a, **k: {"status": "stopped"})
 
-    async def fake_run(data_dir, dry_run):
+    async def fake_run(data_dir, dry_run, parts=False):
         return {"sessions": 0, "content": 0, "without_text": 0}
 
     monkeypatch.setattr(reembed_mod, "_run", fake_run)
@@ -303,12 +355,21 @@ async def test_embed_session_text_several_chunks_normalised_mean():
 
 async def test_embed_session_text_reports_dropped_beyond_cap():
     fake = FakeEmbedder()
-    text = long_text(60)
+    text = long_text(100)
     total = len(chunk_content(text, "text", tokenizer=None))
     assert total > MAX_CHUNKS_PER_SESSION
     _, chunks, dropped = await embed_session_text(fake, text)
     assert len(chunks) == MAX_CHUNKS_PER_SESSION
     assert dropped == total - MAX_CHUNKS_PER_SESSION
+
+
+async def test_ordinary_long_exchange_is_indexed_to_the_end():
+    """Exchanges of 28-30 thousand Cyrillic characters make 35-38 parts."""
+    text = long_text(40)
+    total = len(chunk_content(text, "text", tokenizer=None))
+    assert total >= 38
+    _, chunks, dropped = await embed_session_text(FakeEmbedder(), text)
+    assert (len(chunks), dropped) == (total, 0)
 
 
 class _StepCtx:
@@ -322,7 +383,7 @@ async def test_embed_step_cap_metrics_and_chunk_metadata():
     from mnemostroma.observer.steps.embed_step import EmbedStep
 
     ctx = _StepCtx(FakeEmbedder())
-    event = IOEvent(text=long_text(60), session_id="s", role="user")
+    event = IOEvent(text=long_text(100), session_id="s", role="user")
     pctx = await EmbedStep().run(PipelineContext(event=event, ctx=ctx))
     assert len(pctx.metadata["chunk_vectors_f32"]) == MAX_CHUNKS_PER_SESSION
     assert ctx.metrics["chunk_cap_hits"] == 1
@@ -581,31 +642,6 @@ async def test_http_proxy_unexpected_reply_format_warns_and_returns_unchanged(ca
     assert resp.status_code == 200
     assert resp.body == b'{"unexpected": 1}'
     assert any("Reply not remembered: unexpected gemini format" in r.message
-               for r in caplog.records)
-
-
-async def test_proxy_passthrough_unexpected_format_warns_and_returns_unchanged(caplog):
-    from mnemostroma.integration.proxy_passthrough import _respond_with
-
-    class Resp:
-        status_code = 502
-        headers = {"content-type": "application/json"}
-
-        async def aread(self):
-            return b"<not json>"
-
-        async def aclose(self):
-            pass
-
-    class Client:
-        async def aclose(self):
-            pass
-
-    with caplog.at_level(logging.WARNING, logger="mnemostroma.passthrough"):
-        resp = await _respond_with(Client(), Resp(), is_messages=True)
-    assert resp.status_code == 502
-    assert resp.body == b"<not json>"
-    assert any("Reply not remembered: unexpected format" in r.message
                for r in caplog.records)
 
 

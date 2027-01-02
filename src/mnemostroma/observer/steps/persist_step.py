@@ -11,7 +11,7 @@ from typing import TYPE_CHECKING
 import numpy as np
 
 from ...core.tasks import spawn
-from ...memory.session_index import SessionBrief, embedding_model_key
+from ...memory.session_index import SessionBrief, embedding_model_key, urgency_item
 from ...subconscious.anchor import Anchor
 from ...subconscious.anchor_index import AnchorIndex
 from ...subconscious.precision_guard import _derive_context_tag, precision_extract
@@ -98,7 +98,7 @@ class PersistStep:
         pctx.importance = pctx.importance or "background"
         is_bare = pctx.importance == "background"
         
-        brief, tags = compress_text(pctx.event.text, pctx.entities)
+        brief, tags = compress_text(stripped, pctx.entities)
         
         pctx.sb = SessionBrief(
             session_id=session_id,
@@ -116,6 +116,7 @@ class PersistStep:
             embedding_model_version=embedding_model_key(ctx.config),
             content_full=pctx.event.text or None,
             event_role=getattr(pctx.event, "role", None),
+            project_id=getattr(pctx.event, "project_id", None),
         )
         # A new message of a known session must not reset its usage history.
         previous = await _known_session(ctx, session_id)
@@ -141,7 +142,7 @@ class PersistStep:
                 try:
                     await ctx.content.save(
                         content_id=_content_id,
-                        text=stripped,
+                        text=pctx.event.text.strip(),
                         content_type="text",
                         session_id=session_id,
                         tags=_content_tags,
@@ -154,7 +155,7 @@ class PersistStep:
         # 6.5b. Create Anchor
         anchor_type = AnchorIndex.infer_anchor_type(pctx.importance, pctx.entities)
         key_facts = AnchorIndex.build_key_facts(pctx.entities, max_facts=5)
-        detected_flags = detect_all_flags(pctx.event.text, pctx.entities)
+        detected_flags = detect_all_flags(stripped, pctx.entities)
 
         # mention_type logic
         _mt_cfg = getattr(ctx.config, "observer", None)
@@ -170,7 +171,7 @@ class PersistStep:
                 threshold=_mt_threshold,
             )
         else:
-            detected_flags["mention_type"] = detect_mention_type(pctx.event.text, pctx.entities)
+            detected_flags["mention_type"] = detect_mention_type(stripped, pctx.entities)
 
         # 6.5 + 7. Continuation + conflict + write
         # No embedding -> no index entry. A random vector would be indistinguishable
@@ -304,18 +305,8 @@ class PersistStep:
         # 7b. RAM indices
         ctx.ram_index[session_id] = pctx.sb
 
-        if pctx.sb.urgency != "none" and pctx.sb.deadline_ts:
-            hours_left = (pctx.sb.deadline_ts - created_at) / 3600
-            ctx.urgency_index[session_id] = {
-                "value": pctx.sb.brief,
-                "session_id": pctx.sb.session_id,
-                "deadline_ts": pctx.sb.deadline_ts,
-                "hours_left": round(hours_left, 1),
-                "urgency": pctx.sb.urgency,
-                "importance": pctx.sb.importance,
-                "tags": pctx.sb.tags,
-                "expired": pctx.sb.urgency_expired
-            }
+        if item := urgency_item(pctx.sb, created_at):
+            ctx.urgency_index[session_id] = item
 
         # 7c. Experience Layer update
         if ctx.experience_index is not None and pctx.sb.tags:
@@ -434,27 +425,17 @@ class PersistStep:
                     logger.warning("Session %s hit step_log cap (500 steps). Accumulation stopped.", session_id)
 
 
-        # 8.5. Precision RAM update
+        # 8.5. Exact values for precision_log
         if ctx.config.precision_guard.enabled:
-            _prec_now = int(time.time())
             _prec_items = []
             for _artifact in precision_extract(stripped):
                 _ctx_tag = _derive_context_tag(_artifact, stripped)
-                _key = (_artifact["type"], _ctx_tag)
-                ctx.precision_ram[_key] = {
-                    "value": _artifact["value"],
-                    "session_id": session_id,
-                    "stored_at": _prec_now,
-                }
                 _prec_items.append({
                     "id": f"{session_id}_{_artifact['type']}_{_ctx_tag}",
                     "type": _artifact["type"],
                     "value": _artifact["value"],
                     "context_tag": _ctx_tag,
                 })
-            while len(ctx.precision_ram) > ctx.config.precision_guard.ram_cap:
-                _oldest = min(ctx.precision_ram, key=lambda k: ctx.precision_ram[k].get("stored_at", 0))
-                del ctx.precision_ram[_oldest]
             if _prec_items:
                 pctx.sb.precision_items = _prec_items
 

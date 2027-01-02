@@ -35,6 +35,18 @@ def test_dependencies_have_the_upper_bounds_we_need():
     assert project["requires-python"] == ">=3.12,<3.15"
 
 
+def test_intel_macs_get_the_last_sentencepiece_with_wheels():
+    from packaging.requirements import Requirement
+    project = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"]
+    found = [r for r in map(Requirement, project["dependencies"]) if r.name == "sentencepiece"]
+    for machine, platform, newest in (("x86_64", "darwin", "0.2.2"), ("arm64", "darwin", "0.2.3"),
+                                      ("AMD64", "win32", "0.2.3"), ("x86_64", "linux", "0.2.3")):
+        where = {"sys_platform": platform, "platform_machine": machine}
+        [r] = [r for r in found if r.marker.evaluate(where)]
+        assert [v for v in ("0.2.0", "0.2.1", "0.2.2", "0.2.3", "0.3.0") if v in r.specifier][-1] == newest
+        assert "0.2.0" not in r.specifier  # no wheels for Python 3.13 and newer
+
+
 def test_installed_tokenizers_has_what_the_engines_call():
     from tokenizers import Tokenizer
     for name in ("enable_truncation", "encode", "encode_batch"):
@@ -107,6 +119,14 @@ def test_windows_uninstaller_saves_first_and_tells_the_truth():
     assert "$manifest.tasks" not in text  # tasks of `service install` are not in the manifest
     assert text.index("if (Test-Path $venvDir) {\n        $failed = $true") > text.index("Remove-Item $venvDir")
     assert text.rstrip().endswith("if ($failed) { exit 1 }")
+
+
+@pytest.mark.parametrize("script, lists", [("uninstall-windows.ps1", 1), ("install-windows.ps1", 2)])
+def test_windows_scripts_know_every_task(script, lists):
+    """2.7.0 left the task of a new service behind after the removal."""
+    text = (ROOT / "scripts" / script).read_text(encoding="utf-8")
+    found = [re.findall(r'"([^"]+)"', names) for names in re.findall(r'asks\s*= @\(("Mnemostroma [^)]+)\)', text)]
+    assert found == [[autostart._task(name) for name in autostart._SERVICES]] * lists
 
 
 def test_windows_installer_stops_the_daemon_before_pip():
@@ -213,7 +233,6 @@ async def test_proxy_serves_without_a_file_descriptor(monkeypatch, tmp_path):
     """uvicorn turns `fd` into an AF_UNIX socket, which Windows Python does not have."""
     monkeypatch.setattr(http_proxy, "_MNEMO_DIR", tmp_path)
     monkeypatch.setattr(http_proxy, "_PROXY_PID", tmp_path / "proxy.pid")
-    monkeypatch.setattr(http_proxy, "channel_exists", lambda path: True)
     monkeypatch.setattr(http_proxy, "_SOCKET", tmp_path / "daemon.sock")
     monkeypatch.setattr(socket, "fromfd", lambda *a: pytest.fail("fd is not portable"))
     with socket.socket() as probe:
@@ -229,7 +248,7 @@ async def test_proxy_serves_without_a_file_descriptor(monkeypatch, tmp_path):
                     break
                 except httpx.ConnectError:
                     await asyncio.sleep(0.05)
-        assert reply.status_code == 503  # it answers, and there is no daemon here
+        assert reply.json()["mcpConfirmed"] is False  # it answers, and there is no daemon here
     finally:
         task.cancel()
         await asyncio.gather(task, return_exceptions=True)
@@ -351,7 +370,7 @@ def test_macos_agents(mac, tmp_path):
     assert not autostart.installed()
     assert autostart.install() and autostart.installed()
     agents = {p.stem.rsplit(".", 1)[1]: plistlib.loads(p.read_bytes()) for p in autostart._AGENTS_DIR.iterdir()}
-    assert set(agents) == {"daemon", "proxy", "watchdog"}
+    assert set(agents) == {"daemon", "direct", "proxy", "watchdog"}
     # one argument per word: `-m "mnemostroma run"` is a module that does not exist
     assert agents["daemon"]["ProgramArguments"] == [sys.executable, "-m", "mnemostroma", "run"]
     for name, agent in agents.items():
@@ -365,12 +384,14 @@ def test_macos_start_and_stop(mac):
     autostart.install()
     mac.refuse = 2  # right after a bootout launchd refuses for a moment
     assert autostart.start()
-    assert mac.loaded == {f"com.mnemostroma.{n}" for n in ("daemon", "proxy", "watchdog")}
+    assert mac.loaded == {f"com.mnemostroma.{n}" for n in ("daemon", "direct", "proxy", "watchdog")}
     mac.calls.clear()
     assert autostart.start()
-    assert mac.calls == [("kickstart", "daemon"), ("kickstart", "proxy"), ("kickstart", "watchdog")]
+    assert mac.calls == [("kickstart", n) for n in ("daemon", "direct", "proxy", "watchdog")]
     mac.calls.clear()
-    assert autostart.stop_helpers() and mac.calls == [("bootout", "watchdog"), ("bootout", "proxy")]
+    assert autostart.stop_helpers(("proxy", "direct")) and mac.calls == [("bootout", "watchdog")]
+    mac.calls.clear()
+    assert autostart.stop_helpers() and mac.calls == [("bootout", "proxy"), ("bootout", "direct")]
     assert autostart.stop_daemon() and not mac.loaded
     mac.refuse = 99
     assert not autostart.start()
@@ -388,7 +409,7 @@ def test_windows_tasks_script(monkeypatch):
     monkeypatch.setattr(sys, "executable", r"C:\Users\O'Neil\venv\python.exe")
     script = autostart._register_script()
     names = re.findall(r"Register-ScheduledTask -TaskName '([^']+)'", script)
-    assert names == ["Mnemostroma Daemon", "Mnemostroma Proxy", "Mnemostroma Watchdog"]
+    assert names == ["Mnemostroma Daemon", "Mnemostroma Direct", "Mnemostroma Proxy", "Mnemostroma Watchdog"]
     assert "-RestartInterval (New-TimeSpan -Minutes 1)" in script  # less than a minute is refused
     argument = re.search(r"-Argument '((?:[^']|'')+)' -WorkingDirectory", script)[1].replace("''", "'")
     # cmd /s /c drops the first and the last quote and runs the rest as it is
@@ -421,7 +442,7 @@ def test_windows_helpers_die_with_their_task(monkeypatch):
     monkeypatch.setattr(psutil, "process_iter", lambda attrs: iter(table))
     monkeypatch.setattr(proc_match, "uses_our_home", lambda proc: True)
     assert autostart.stop_helpers()
-    assert ended == ["Mnemostroma Watchdog", "Mnemostroma Proxy"]
+    assert ended == ["Mnemostroma Watchdog", "Mnemostroma Proxy", "Mnemostroma Direct"]
     assert killed == ["mnemostroma.watchdog", "mnemostroma.integration.http_proxy"]
 
 
@@ -438,7 +459,7 @@ def test_off_stops_the_watchdog_first_and_the_daemon_cleanly(monkeypatch, platfo
     monkeypatch.setattr(commands, "_is_our_daemon", lambda pid: "launchd" not in calls)
     monkeypatch.setattr(commands, "_stop_processes", lambda procs: calls.append("ask") or [])
     monkeypatch.setattr(autostart, "installed", lambda: True)
-    monkeypatch.setattr(autostart, "stop_helpers", lambda: calls.append("helpers") or True)
+    monkeypatch.setattr(autostart, "stop_helpers", lambda kept=(): calls.append("helpers") or True)
     monkeypatch.setattr(autostart, "stop_daemon",
                         lambda: calls.append("launchd" if platform == "darwin" else "end task") or True)
     commands._cmd_off()

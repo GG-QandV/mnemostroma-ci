@@ -11,12 +11,13 @@ from ..memory.session_index import SessionBrief
 from .entities import MarkerAction, SourceType
 from .filter import CONFLICT, detect_urgency
 from .marker import marker as _marker
+from .principles import is_principle_of_user
 from .steps.base import IOEvent, PipelineContext
 from .steps.embed_step import EmbedStep
 from .steps.filter_step import FilterStep
 from .steps.ner_step import NERStep
 from .steps.persist_step import PersistStep
-from .steps.score_step import ScoreStep
+from .steps.score_step import ScoreStep, _capture_time
 
 logger = logging.getLogger("mnemostroma.observer")
 
@@ -74,14 +75,15 @@ async def observer_pipeline(
     if pctx.should_abort:
         return None
 
+    words = pctx.metadata["stripped"]  # what is analysed; event.text is what is stored
+
     # 2. Parallel NER + Embed (Step 1)
     # Orchestrator handles parallelism to maintain latency budget.
-    ner_pctx = PipelineContext(event=event, ctx=ctx)
-    embed_pctx = PipelineContext(event=event, ctx=ctx)
-    
-    # Share 'stripped' from first step
-    ner_pctx.metadata["stripped"] = pctx.metadata["stripped"]
-    embed_pctx.metadata["stripped"] = pctx.metadata["stripped"]
+    # Each branch starts with everything the filter found out (its verdict on the NER
+    # model included) and hands back everything it produced: a list of fields here lost
+    # the chunk vectors and that verdict without a trace.
+    ner_pctx = PipelineContext(event=event, ctx=ctx, metadata=dict(pctx.metadata))
+    embed_pctx = PipelineContext(event=event, ctx=ctx, metadata=dict(pctx.metadata))
 
     pipe_start = time.time()
     await asyncio.gather(
@@ -95,8 +97,8 @@ async def observer_pipeline(
     # Merge results into main pctx (USER Refinement 2)
     pctx.entities = ner_pctx.entities
     pctx.embedding = embed_pctx.embedding
-    # Also merge f32 embedding for downstream components
-    pctx.metadata["embedding_f32"] = embed_pctx.metadata.get("embedding_f32")
+    pctx.metadata.update(ner_pctx.metadata)
+    pctx.metadata.update(embed_pctx.metadata)
 
 
     # Embedding failed: do NOT substitute a random vector. A random unit vector in
@@ -111,49 +113,17 @@ async def observer_pipeline(
             session_id,
         )
 
-    # 3. Anchor Guardian & Surfacing (Phase 11.A/C/E)
-    if embedding_f32 is not None and (
-        ctx.config.anchor_guardian.enabled
-        or ctx.config.associative_surfacing.enabled
-        or ctx.config.open_loop.enabled
-        or ctx.config.experience.layer_enabled
-    ):
-        if ctx.config.experience.layer_enabled:
-            from ..subconscious.evaluator import subconscious_evaluate
-            eval_res = subconscious_evaluate(embedding_f32, ctx.experience_index, ctx.config, int(time.time()))
-            if eval_res:
-                ctx.subconscious_signals.append(eval_res)
-
-        tasks = []
-        if ctx.config.anchor_guardian.enabled:
-            from ..subconscious.guardian import anchor_guardian
-            tasks.append(anchor_guardian(embedding_f32, ctx, 
-                                       threshold=ctx.config.anchor_guardian.threshold,
-                                       cooldown_sec=ctx.config.anchor_guardian.cooldown_sec))
-        if ctx.config.associative_surfacing.enabled:
-            from ..subconscious.surfacing import associative_scan
-            tasks.append(associative_scan(embedding_f32, ctx,
-                                        anchor_threshold=ctx.config.associative_surfacing.anchor_threshold,
-                                        session_threshold=ctx.config.associative_surfacing.session_threshold,
-                                        max_results=ctx.config.associative_surfacing.max_results))
-        if ctx.config.open_loop.enabled:
-            from ..subconscious.guardian import scan_open_loops
-            tasks.append(scan_open_loops(embedding_f32, ctx,
-                                       threshold=ctx.config.open_loop.threshold,
-                                       cooldown_sec=ctx.config.open_loop.cooldown_sec,
-                                       max_results=ctx.config.open_loop.max_results))
-        
-        results = await asyncio.gather(*tasks, return_exceptions=True)
-        for i, res in enumerate(results):
-            if isinstance(res, Exception): continue
-            if i == 0 and ctx.config.anchor_guardian.enabled: ctx.conflict_warnings.extend(res)
-            elif i == 1 and ctx.config.associative_surfacing.enabled: ctx.surfaced_queue.extend(res)
-            elif i == 2 and ctx.config.open_loop.enabled: ctx.open_loops_queue.extend(res)
+    # 3. Experience signal
+    if embedding_f32 is not None and ctx.config.experience.layer_enabled:
+        from ..subconscious.evaluator import subconscious_evaluate
+        eval_res = subconscious_evaluate(embedding_f32, ctx.experience_index, ctx.config, int(time.time()))
+        if eval_res:
+            ctx.subconscious_signals.append(eval_res)
 
     # 4. Marker (Step 2)
     source_type = getattr(pctx, 'source_type', SourceType.USER) or SourceType.AGENT
     pctx.mark_result = await _marker(
-        text, source_type, session_id, ctx,
+        words, source_type, session_id, ctx,
         pending_emotions=ctx.pending_emotions,
         embedding=embedding_f32,
     )
@@ -170,14 +140,19 @@ async def observer_pipeline(
         ctx.pending_emotions = [e for e in ctx.pending_emotions if e.pending]
 
     # Detector signals
-    urgency, deadline_val = detect_urgency(text)
+    urgency, deadline_val = detect_urgency(words)
     pctx.metadata["urgency"] = urgency
     pctx.metadata["deadline_ts"] = deadline_val
-    pctx.metadata["conflict_signal"] = any(w in text.lower() for w in CONFLICT)
+    pctx.metadata["conflict_signal"] = any(w in words.lower() for w in CONFLICT)
     
     pctx.importance = _float_to_importance(
         pctx.mark_result.entity.importance if pctx.mark_result.entity else 0.3
     )
+    if ctx.config.security.principle_confirmation_required:
+        if await is_principle_of_user(event, ctx, _capture_time(observed_at)):
+            pctx.importance = "principle"
+        elif pctx.importance == "principle":
+            pctx.importance = "important"
 
     # 5. Score Step (Step 5)
     await score_step.run(pctx)

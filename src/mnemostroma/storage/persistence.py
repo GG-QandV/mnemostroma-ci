@@ -6,7 +6,7 @@ Encapsulates all SQLite access behind two explicit write paths:
   Path 1 — enqueue_session():  queued, 5-second batch cycle.
             Sessions can tolerate up to 5-second loss on crash.
 
-  Path 2 — save_anchor() / save_experience() / null_content_full():
+  Path 2 — save_anchor() / save_experience():
             guaranteed immediate await.
             These are sacred writes — NEVER lost, pipeline blocks until done.
 
@@ -111,19 +111,6 @@ class PersistenceLayer:
             emotion_intensity_sum=emotion_intensity_sum,
         )
 
-    async def null_content_full(self, session_id: str) -> None:
-        """Nullify content_full at Skeleton level (decay_level >= 2).
-
-        Sacred write: executed immediately, caller blocks until committed.
-        Reduces storage footprint for long-lived unused sessions once
-        their anchor descends to Skeleton dissolution level.
-        """
-        await self._db.db.execute(
-            "UPDATE sessions SET content_full = NULL WHERE session_id = ?",
-            (session_id,),
-        )
-        await self._db.db.commit()
-
     # ------------------------------------------------------------------
     # Flush / sync
     # ------------------------------------------------------------------
@@ -177,9 +164,9 @@ class PersistenceLayer:
     # Hydration reads — startup only (WorkingMemory bootstrap)
     # ------------------------------------------------------------------
 
-    async def get_all_session_briefs(self, limit: int | None = None) -> list[Any]:
+    async def get_all_session_briefs(self, limit: int | None = None, principles: int = 40) -> list[Any]:
         """Load session metadata for ram_index hydration (capped)."""
-        return await self._db.get_all_session_briefs(limit=limit)
+        return await self._db.get_all_session_briefs(limit=limit, principles=principles)
 
     async def get_all_embeddings(self, expected_dim: int) -> list[Any]:
         """Load all session embeddings for MatrixSearch hydration."""
@@ -225,9 +212,23 @@ class PersistenceLayer:
         """Cold-load a single session from SQLite (ctx.load() path)."""
         return await self._db.get_session_by_id(session_id)
 
-    async def search_session_words(self, match: str, limit: int) -> list[tuple[str, float, str]]:
+    async def search_session_words(
+        self, match: str, limit: int, window: tuple[float, float] | None = None,
+    ) -> list[tuple[str, float, str]]:
         """Sessions that contain the words, best first: (session_id, score, text)."""
-        return await self._db.search_session_words(match, limit)
+        return await self._db.search_session_words(match, limit, window)
+
+    async def session_ids_between(self, window: tuple[float, float]) -> set[str]:
+        """Sessions made at ``window[0]`` or later and before ``window[1]``."""
+        return await self._db.session_ids_between(window)
+
+    async def count_sessions_with_words(self, stems: list[str]) -> dict[str, int]:
+        """How many sessions contain each word (long ones: words that begin so)."""
+        return await self._db.count_sessions_with_words(stems)
+
+    async def load_decisions(self, max_chars: int) -> tuple[int, list[tuple]]:
+        """(number of sessions, decisions with the start of their text)."""
+        return await self._db.load_decisions(max_chars)
 
     async def get_session_texts(self, session_ids: list[str], max_chars: int) -> dict[str, str]:
         """Start of the full text of several sessions, by session id."""
@@ -296,37 +297,43 @@ class PersistenceLayer:
                 session_id TEXT    NOT NULL,
                 text       TEXT    NOT NULL,
                 project_id TEXT,
+                role       TEXT,
+                observed_at REAL,
                 created_at INTEGER NOT NULL DEFAULT (unixepoch()),
                 status     TEXT    NOT NULL DEFAULT 'pending',
                 retry      INTEGER NOT NULL DEFAULT 0
             )
         ''')
-        try:
-            await self._db.db.execute(
-                "ALTER TABLE observe_outbox ADD COLUMN project_id TEXT"
-            )
-            await self._db.db.commit()
-        except Exception as e:
-            if "duplicate column" not in str(e):
-                logger.error(f"Outbox migration failed: {e}")
+        for column in ("project_id TEXT", "role TEXT", "observed_at REAL"):
+            try:
+                await self._db.db.execute(f"ALTER TABLE observe_outbox ADD COLUMN {column}")
+                await self._db.db.commit()
+            except Exception as e:
+                if "duplicate column" not in str(e):
+                    logger.error(f"Outbox migration failed: {e}")
         await self._db.db.execute(
             "CREATE INDEX IF NOT EXISTS idx_outbox_status "
             "ON observe_outbox(status, created_at)"
         )
         await self._db.db.commit()
 
-    async def outbox_put(self, session_id: str, text: str, project_id: str | None = None) -> int:
+    async def outbox_put(
+        self, session_id: str, text: str, project_id: str | None = None,
+        role: str | None = None, observed_at: float | None = None,
+    ) -> int:
         text = mask_secrets(text)
         cur = await self._db.db.execute(
-            "INSERT INTO observe_outbox (session_id, text, project_id) VALUES (?,?,?)",
-            (session_id, text, project_id),
+            "INSERT INTO observe_outbox (session_id, text, project_id, role, observed_at) "
+            "VALUES (?,?,?,?,?)",
+            (session_id, text, project_id, role, observed_at),
         )
         await self._db.db.commit()
         return cur.lastrowid
 
     async def outbox_pending(self, limit: int = 20) -> list[dict]:
         async with self._db.db.execute(
-            '''SELECT id, session_id, text, retry, project_id
+            '''SELECT id, session_id, text, retry, project_id, role,
+                      coalesce(observed_at, created_at)
                FROM observe_outbox
                WHERE status = 'pending'
                ORDER BY created_at
@@ -335,7 +342,8 @@ class PersistenceLayer:
         ) as cur:
             rows = await cur.fetchall()
         return [
-            {"id": r[0], "session_id": r[1], "text": r[2], "retry": r[3], "project_id": r[4]}
+            {"id": r[0], "session_id": r[1], "text": r[2], "retry": r[3], "project_id": r[4],
+             "role": r[5], "observed_at": r[6]}
             for r in rows
         ]
 

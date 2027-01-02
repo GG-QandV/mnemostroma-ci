@@ -16,6 +16,9 @@ _LOGS_ID_DB_ = ""  # internal diagnostics id
 
 logger = logging.getLogger("mnemostroma.storage")
 
+# Vectors of the newest content held in memory, about 1.5 KB each; older texts stay on disk.
+_CONTENT_IN_MEMORY = 20_000
+
 
 def _decode_anchor_vector(blob: Any, anchor_id: str, broken: list[str]) -> Any:
     """float32 vector from a stored float16 blob; None and ``anchor_id`` noted if corrupt."""
@@ -104,6 +107,12 @@ async def init_db(db_path: str | Path, config: Any | None = None) -> aiosqlite.C
     # Migrations
     await check_anchor_schema(db)
     await check_session_schema(db)
+    # Before 2.6.15 any two similar conversations were called a contradiction; without a
+    # decision there is none, and the flag keeps a session in RAM for good.
+    await migrate(
+        db, "UPDATE sessions SET conflict = 0 "
+        "WHERE conflict = 1 AND coalesce(tags, '') NOT LIKE '%decision:%'"
+    )
     for index in ALL_INDICES:
         await migrate(db, index)
     await _init_session_words(db)
@@ -423,13 +432,15 @@ class DatabaseManager:
         
         return results
 
-    async def get_all_session_briefs(self, limit: int | None = None) -> list[Any]:
+    async def get_all_session_briefs(self, limit: int | None = None, principles: int = 40) -> list[Any]:
         """Retrieve session metadata for ram_index hydration.
 
         Args:
             limit: Max sessions to load (hydration cap). None = all (legacy).
-                   Ordered by importance rank DESC, created_at DESC —
-                   approximates Score at bootstrap (dissolver_specification.md §9).
+                   What must always be in RAM comes first (newest principles, live deadline:
+                   dissolver_specification_v1.3 §6), then importance and created_at,
+                   which approximate Score at bootstrap (§11).
+            principles: How many of the newest principles come first; the others count as important.
 
         Returns:
             List of SessionBrief objects.
@@ -439,14 +450,17 @@ class DatabaseManager:
 
             sql = f"""SELECT {_BRIEF_COLUMNS} FROM sessions
                       ORDER BY
-                        CASE importance
-                          WHEN 'critical'  THEN 3
-                          WHEN 'principle' THEN 3
-                          WHEN 'important' THEN 2
+                        CASE
+                          WHEN session_id IN (SELECT session_id FROM sessions WHERE importance = 'principle'
+                                              ORDER BY created_at DESC LIMIT ?) THEN 5
+                          WHEN deadline_ts > CAST(strftime('%s', 'now') AS INTEGER)
+                               AND NOT COALESCE(urgency_expired, 0) THEN 4
+                          WHEN importance = 'critical'  THEN 3
+                          WHEN importance IN ('important', 'principle') THEN 2
                           ELSE 1
                         END DESC,
                         created_at DESC"""
-            params: list = []
+            params: list = [principles]
             if limit is not None:
                 sql += " LIMIT ?"
                 params.append(limit)
@@ -549,17 +563,52 @@ class DatabaseManager:
         ) as cursor:
             return [self._row_to_brief(row) async for row in cursor]
 
-    async def search_session_words(self, match: str, limit: int) -> list[tuple[str, float, str]]:
+    async def session_ids_between(self, window: tuple[float, float]) -> set[str]:
+        """Ids of the sessions made in [start, end)."""
+        rows = await self.db.execute_fetchall(
+            "SELECT session_id FROM sessions WHERE created_at >= ? AND created_at < ?", window)
+        return {row[0] for row in rows}
+
+    async def search_session_words(
+        self, match: str, limit: int, window: tuple[float, float] | None = None,
+    ) -> list[tuple[str, float, str]]:
         """Sessions for an FTS5 expression, best first: (session_id, score > 0, text)."""
+        inside = ("AND session_id IN (SELECT session_id FROM sessions WHERE created_at >= ? AND created_at < ?) "
+                  if window else "")
         try:
             return [tuple(row) for row in await self.db.execute_fetchall(
                 "SELECT session_id, -bm25(session_words), body FROM session_words "
-                "WHERE session_words MATCH ? ORDER BY bm25(session_words) LIMIT ?",
-                (match, limit),
+                f"WHERE session_words MATCH ? {inside}ORDER BY bm25(session_words) LIMIT ?",
+                (match, *(window or ()), limit),
             )]
         except aiosqlite.OperationalError as e:
             logger.warning("word search failed: %s", e)
             return []
+
+    async def count_sessions_with_words(self, stems: list[str], limit: int = 2000) -> dict[str, int]:
+        """Sessions that contain each word, counted up to ``limit``: more is "common"."""
+        counts = {}
+        for stem in stems:
+            rows = await self.db.execute_fetchall(
+                "SELECT count(*) FROM (SELECT 1 FROM session_words WHERE session_words MATCH ? LIMIT ?)",
+                (f'"{stem}"*' if len(stem) > 3 else f'"{stem}"', limit),
+            )
+            counts[stem] = next(iter(rows))[0]
+        return counts
+
+    async def load_decisions(self, max_chars: int) -> tuple[int, list[tuple]]:
+        """(number of sessions, rows of session_id, type, brief, project_id, created_at, start of the text).
+
+        Only anchors with a session: ctx_full has nothing to show for the others.
+        """
+        total = await self.db.execute_fetchall("SELECT count(*) FROM sessions")
+        rows = await self.db.execute_fetchall(
+            "SELECT s.session_id, a.anchor_type, coalesce(s.brief, ''), s.project_id, s.created_at, "
+            "substr(coalesce(s.content_full, ''), 1, ?) FROM anchors a JOIN sessions s ON s.session_id = a.anchor_id "
+            "WHERE a.anchor_type IN ('decision', 'constraint', 'principle')",
+            (max_chars,),
+        )
+        return next(iter(total))[0], [tuple(r) for r in rows]
 
     async def get_session_texts(self, session_ids: list[str], max_chars: int) -> dict[str, str]:
         """First ``max_chars`` of content_full by session id; sessions without text are left out."""
@@ -590,7 +639,8 @@ class DatabaseManager:
         try:
             import numpy as np
             async with self.db.execute(
-                "SELECT content_id, version, embedding FROM content_versions WHERE embedding IS NOT NULL"
+                "SELECT content_id, version, embedding FROM content_versions WHERE embedding IS NOT NULL "
+                "ORDER BY created_at DESC LIMIT ?", (_CONTENT_IN_MEMORY,),
             ) as cursor:
                 async for row in cursor:
                     content_id, version, raw_bytes = row
@@ -919,7 +969,9 @@ class DatabaseManager:
             logger.error(f"get_full_session: db error for {session_id}: {e}")
             return None
 
-    async def list_recent_sessions(self, cutoff_ts: float, sql_field: str, limit: int) -> list[dict]:
+    async def list_recent_sessions(
+        self, cutoff_ts: float, sql_field: str, limit: int, until_ts: float | None = None,
+    ) -> list[dict]:
         """List sessions observed or accessed within the last N days."""
         results: list[dict] = []
         try:
@@ -927,10 +979,10 @@ class DatabaseManager:
                 f"""SELECT session_id, brief, importance, created_at,
                            last_use_ts, tags, resolution
                     FROM sessions
-                    WHERE {sql_field} >= ?
+                    WHERE {sql_field} >= ? AND {sql_field} < ?
                     ORDER BY {sql_field} DESC
                     LIMIT ?""",
-                (cutoff_ts, limit)
+                (cutoff_ts, 1e18 if until_ts is None else until_ts, limit)
             ) as cursor:
                 rows = await cursor.fetchall()
             

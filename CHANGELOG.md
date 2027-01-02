@@ -1,8 +1,77 @@
-## 2.6.14 — 2026-12-27
+## 2.7.1 — 2027-01-02
 
-Installation on Fedora and the RHEL family.
+### Changed
+- The NER model leaves the memory after ten minutes without new messages and comes back with the next one, which takes about a second longer. `resources.ner_idle_unload_min` sets the minutes, 0 keeps the model loaded.
 
 ### Fixed
+- Windows: the removal left the task "Mnemostroma Direct" in the Task Scheduler (already in the published scripts).
+
+## 2.7.0 — 2027-01-02
+
+Conversations of opencode and Claude Code are recorded, full texts are kept for good, the search finds older notes, and
+the daemon takes about half the memory. The HTTPS interception on port 8764 is gone. See
+[UPGRADE.md](UPGRADE.md).
+
+### Added
+- The daemon records finished opencode exchanges, and the results of its tools except the content of files, from the history of the local opencode server. On by default; `opencode.capture` and `opencode.exclude_directories` control it.
+- Claude Code, its desktop app included, is recorded through the proxy on port 8767: your messages, the answers and the results of tools. Switch it on with `mnemostroma claude on` (tested on Linux). `claude.capture` and `claude.exclude_directories` control it.
+- Claude Code stays connected when that proxy is down: a small service, `mnemostroma-direct`, takes its port and passes the encrypted connection straight to Anthropic. Nothing is recorded meanwhile; a desktop notification says so. Run `mnemostroma service install` to get it.
+- Results of tools are kept as content and found with `content_search`.
+
+### Changed
+- The proxy no longer adds memory to Claude's requests. `proxy.inject_memory` brings it back for clients that use `ANTHROPIC_BASE_URL`.
+- The proxy keeps running when the daemon stops, and its `/health` answers 200 without the daemon.
+- The tokenizer of the embedder is `sentencepiece`, the library its vocabulary was made for: 59 MB instead of 283 MB. New dependency, with ready packages for Linux, Windows and macOS. Where it is missing, the old tokenizer is used. Stored vectors stay valid.
+- The recognition of names, technologies and dates uses `resources.onnx_intra_threads` (2) instead of every core: a third faster and a fifth of the CPU time.
+- On Linux the daemon gives the memory of a model run back to the system at once. With the new tokenizer, the models under load take 650 MB at most instead of 1200 MB.
+
+### Removed
+- `mnemo` no longer switches to another provider when Anthropic is unreachable.
+- The HTTPS interception on port 8764, its client registry (`mitm_proxy` in the config) and its certificate generation. Remove a global `HTTPS_PROXY=http://127.0.0.1:8764`. `mnemostroma setup` replaces an old `mnemo-opencode`. The old certificate is not removed.
+
+### Fixed
+- The full text of a note was erased after 30 days without use, even of a principle; its description, tags and exact values remained. Full texts are kept for good now. On a copy of a real memory the search put the right note in the first five in 94% of cases with the texts and in 49% without them. Texts erased before do not come back; the database grows faster.
+- The health checks asked a memory tool whether the daemon is alive: a broken tool looked like a dead daemon, and about 8000 such calls a day made two thirds of the log. They ask the daemon itself now.
+- Warnings about conflicts, open questions and changed values were collected on every message, but no agent has been able to read them since April. They are no longer made. What is stored and what `ctx_precision` returns has not changed.
+- `<deadlines>` showed the id of a note instead of its text.
+- A principle (kept in memory, first in the search) is made only of the user's own words, at most three a day; what an agent has read or repeated gets ordinary weight. Each sentence of a short message is compared with examples of standing rules in Russian, Ukrainian and English, so a rule is no longer lost next to the answer. Of the principles, the newest (a fifth of `resources.session_window_size`) are never evicted. `security.principle_confirmation_required` and `security.max_principles_per_session` take effect. `mnemostroma principles` lists them, `mnemostroma principles lower <id>` makes one an ordinary note.
+- `python -m mnemostroma.tools.reembed --parts` splits long notes stored before long texts were split: the search by meaning knew only their beginning.
+- Model files are compared with the hashes of the published ones: a wrong download is refused, a difference at start is reported in the log (`security.verify_models_on_bootstrap`).
+- Reminders of deadlines and the farewell summary inside `ctx_active` are removed: they reached no agent.
+- `ctx_semantic` and `ctx_recent` take the dates `after` and `before`, both days included: a question about a past day looks only at its notes. With the date among the words of the query the right older note was in the first five in 61% of cases, with the bounds in 89%.
+- `content_search` can add up to three earlier decisions on the subject in a second block; the first block is unchanged. Off by default: `tool_hints.enabled` in `config.json`.
+- Search put fresh notes before the right ones and halved the score of every note whose deadline was over, so an older note was often missing from the first five. On a copy of a real memory it is there in 94% of cases now (68% before). The settings `score.weight_*_search` take effect; the old values 0.6 / 0.3 / 0.1, which nothing read, are replaced by the new ones.
+- After a restart the list of urgent things was empty: deadlines noted before it came back only when they were written again. It is restored from the database now.
+- After a restart search missed the later parts of long notes outside the RAM window. All parts are loaded now.
+- A start loaded the full window of sessions and dropped 30% of them at once. It loads what will be kept: principles and live deadlines first.
+- A daemon whose event loop was stuck was never noticed, because its heartbeat went on. The watchdog now asks it a question and restarts it after two to three minutes without an answer.
+- The watchdog took the last heartbeat of the previous daemon for a ready new one and warned about servers that had not started yet. It now warns about the MCP HTTP server too, and never about a server that is switched off.
+- While the daemon was stuck, the watchdog also killed the proxy again and again, and with it the connection of Claude Code.
+- After a cancelled request the proxy could take the reply to it for the reply to the next one. An error of a tool no longer costs a reconnect.
+- A daemon that had been blocked for more than five seconds ended itself after it had recovered, and could lose what was not saved yet. It writes a warning now.
+- The advice to raise `session_window_size` is gone, it rested on a wrong size of a session.
+- The record of a stop in `logs.db` has the true reason and uptime and is no longer a warning.
+- `logs.db` was never cleaned up, and the background worker logged an error every five minutes a day after the start. Entries older than 30 days are deleted now, and the file shrinks.
+- The end of exchanges longer than about 27 thousand Cyrillic characters was not found by meaning. The limit is twice as high now (64 parts). Notes saved before are not changed.
+- Any date or number like `3.5` or `1/2` in a text became a deadline in 24 hours. A coming date within 60 days is now a deadline on that very day; today's and past dates, versions and timestamps are none.
+- A passed deadline stayed in the list of urgent things until the daemon was restarted.
+- The record of an eviction from RAM named the memory limit as its reason even when it was the number of sessions. Passed deadlines and evictions are ordinary events and no longer warnings.
+- The OAuth connector no longer tries to send `tools/list_changed` over a connection that is already closed.
+- `content_search` returned what it had found in the order of the database and cut off the rest, so the best match was often missing. The nearest comes first now.
+- The watchdog took a proxy without the TLS certificate for dead and killed it again and again.
+- `anchor_replay` and other programs with a database of their own no longer read the history of opencode, which hid exchanges from the daemon.
+- The vectors of the parts of a long note were lost, so search could miss text from its middle. Notes saved before are not changed.
+- The `[user]` and `[assistant]` labels no longer get into descriptions and tags.
+- The decision that a text does not need the NER model was ignored.
+- Different conversations were marked as contradicting each other, which kept them in memory and could turn the tray icon yellow. Only decisions are compared now; the wrong marks are removed when the daemon starts.
+- The retry queue keeps the role and time of a message, and marks it done only when it is on disk.
+
+## 2.6.14 — 2026-12-27
+
+Installation on Fedora and the RHEL family, and a clean stop on Linux.
+
+### Fixed
+- Linux: a daemon stopped about five seconds after its start hung for 30 seconds and was killed by systemd, so notes not yet saved could be lost.
 - The README had no working commands for Fedora 45 and RHEL 9: their system Python (3.15 and 3.9) is not supported. It now names the packages: `sudo dnf install -y git-core python3.14`.
 - The Linux installer says which command to run if git or a supported Python is missing.
 - The hint about the system libraries of the tray icon names the packages for `dnf`, not only for `apt`.

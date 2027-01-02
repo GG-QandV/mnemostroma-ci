@@ -1,9 +1,119 @@
-## Upgrading to v2.6.14 (Current)
+## v2.7.1
+
+### The NER model leaves the memory when nobody is writing
+
+The model that recognises names, technologies and dates is unloaded after ten minutes without new messages and comes back
+with the next one, which takes about a second longer. Nothing to change in the settings. To keep it loaded, set
+`resources.ner_idle_unload_min` to 0 in `config.json` and restart the daemon.
+
+## v2.7.0
+
+### Full texts are kept, the database grows faster
+
+The text of a note used to be erased after 30 days without use. Now it stays. Texts erased before do not come back. At
+60–100 exchanges a day expect roughly half a gigabyte a year, and the same again for each of the two daily copies.
+
+### A new dependency
+
+`sentencepiece` comes with the update. Where it cannot be installed, Mnemostroma uses the old tokenizer, which takes about
+220 MB more.
+
+### Nothing listens on port 8764 any more
+
+The HTTPS interception that decrypted the traffic of opencode is removed.
+
+- **If `HTTPS_PROXY=http://127.0.0.1:8764` is set globally** (shell profile, systemd unit, desktop
+  launcher, settings of a tool), remove it. Otherwise the programs that use it lose the network. Also remove
+  `NODE_EXTRA_CA_CERTS` if it points to `~/.mnemostroma/mitm-ca-cert.pem`.
+- **Run `mnemostroma setup` once** after the update. It replaces an old `~/.local/bin/mnemo-opencode`
+  made by an earlier setup with a script that only starts opencode.
+
+### Long notes from before the summer
+
+Notes over about 1500 characters stored by old versions have one vector, of their beginning only. To split them, with the
+daemon stopped (a copy of the database is made first; a few seconds per note, up to a minute for a very long one):
+
+```bash
+mnemostroma off
+~/.mnemostroma/venv/bin/python3 -m mnemostroma.tools.reembed --parts
+mnemostroma on
+```
+
+### Settings that no longer do anything
+
+The sections `anchor_guardian`, `open_loop`, `associative_surfacing`, `temporal_retrieval`, `urgency_pulse` and `session_closure` of `config.json` and the key `precision_guard.ram_cap`.
+They may stay in the file. `precision_guard.enabled` still switches the record of exact values on and off.
+
+### A new service: `mnemostroma-direct`
+
+It keeps Claude Code connected while the proxy on port 8767 is down. Run `mnemostroma service install` once, then
+`mnemostroma on`. Without it `mnemostroma claude on` works, but Claude Code has no connection while the proxy is down.
+
+### opencode conversations are recorded by default
+
+The daemon reads finished exchanges (your message and the answer) from the history of the local opencode
+server. Only messages written after its first start are taken. Results of tools are kept as content, found with
+`content_search`; of files only the names are kept.
+
+To switch it off, or to leave out folders with their subfolders:
+
+```bash
+mnemostroma config set opencode.capture false
+mnemostroma config set opencode.exclude_directories '["~/work/private"]'
+```
+
+The same keys are in the `opencode` section of `~/.mnemostroma/config.json`. `config set` restarts a running
+daemon; after editing the file, restart it yourself (`mnemostroma off`, `mnemostroma on`).
+
+### Claude Code is recorded through the proxy, if you switch it on
+
+```bash
+mnemostroma service install   # the proxy must no longer stop together with the daemon
+mnemostroma claude on
+```
+
+This writes `HTTPS_PROXY`, `NO_PROXY` and `NODE_EXTRA_CA_CERTS` to the `env` section of
+`~/.claude/settings.json`; `mnemostroma claude off` puts back what was there. Run `mnemostroma setup` to
+renew the `mnemo` launcher: the old one sends Claude Code to the proxy the older way, which records only answers.
+
+### The old certificate (optional, your decision)
+
+The certificate "Mnemostroma MITM CA" is no longer needed. If you added it to the system trust store, it
+stays there until you remove it; Mnemostroma does not do it. None of these commands were tested for this
+release. The file names assume it was added as `mnemostroma-mitm-ca.crt`.
+
+```bash
+# Debian, Ubuntu
+sudo rm /usr/local/share/ca-certificates/mnemostroma-mitm-ca.crt
+sudo update-ca-certificates --fresh
+
+# Fedora, RHEL
+sudo rm /etc/pki/ca-trust/source/anchors/mnemostroma-mitm-ca.crt
+sudo update-ca-trust
+
+# macOS (system keychain)
+sudo security delete-certificate -c "Mnemostroma MITM CA" /Library/Keychains/System.keychain
+```
+
+```powershell
+# Windows, as Administrator (for the current user only: add -user before -delstore)
+certutil -delstore Root "Mnemostroma MITM CA"
+```
+
+A browser's own certificate store is separate. The key `~/.mnemostroma/mitm-ca-key.pem`, the certificate
+`mitm-ca-cert.pem` and the folder `mitm_certs/` also stay on disk. Do not remove the certificate of the
+Claude Code proxy (port 8767): it is still in use.
+
+---
+
 
 ### What changed for you
 
-New in v2.6.14: the installation on Fedora, RHEL, AlmaLinux and Rocky Linux is documented. If Mnemostroma
-already runs, nothing changes for you.
+New in v2.6.14:
+
+- **Linux: the daemon stops cleanly even right after its start.** Before, it could hang for 30 seconds and
+  be killed. The update is recommended on Linux; on Windows and macOS nothing changes.
+- The installation on Fedora, RHEL, AlmaLinux and Rocky Linux is documented.
 
 If you come from v2.6.12 or earlier, also:
 
@@ -51,8 +161,8 @@ Back up first, then update the package and the service files:
 ```bash
 mnemostroma tunnel stop
 mnemostroma off
-cp -a ~/.mnemostroma/mnemostroma.db ~/.mnemostroma/mnemostroma.db.bak-2.6.14
-~/.mnemostroma/venv/bin/pip install -U "mnemostroma @ git+https://github.com/GG-QandV/mnemostroma.git@v2.6.14"
+cp -a ~/.mnemostroma/mnemostroma.db ~/.mnemostroma/mnemostroma.db.bak-2.7.1
+~/.mnemostroma/venv/bin/pip install -U "mnemostroma @ git+https://github.com/GG-QandV/mnemostroma.git@v2.7.1"
 mnemostroma service install     # keeps a .bak of unit files that differ
 mnemostroma db-dump-time 24     # one copy of the database a day
 mnemostroma on

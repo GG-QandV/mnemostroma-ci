@@ -2,14 +2,14 @@
 
 ### The memory layer for AI agents
 
-![Version](https://img.shields.io/badge/version-v2.6.14-blue)
+![Version](https://img.shields.io/badge/version-v2.7.1-blue)
 ![Python](https://img.shields.io/badge/python-3.12%2B-blue)
 ![Tests](https://img.shields.io/badge/tests-1899%20passing-brightgreen)
 ![License](https://img.shields.io/badge/license-FSL--1.1--MIT-lightgrey)
 
 > *μνήμη (mnḗmē, memory) + στρῶμα (strôma, layer) — the substrate everything rests on.*
 
-> **v2.6.14 is stable.** **NEW in v2.5.0:** HTTP Read Adapter (port 8762) — ultra-low latency REST endpoint for CLI/scripts/browsers. See [TRANSPORT_COMPARISON_v2.5.md](./docs/integration/TRANSPORT_COMPARISON_v2.5.md).
+> **v2.7.1 is stable.** **NEW in v2.5.0:** HTTP Read Adapter (port 8762) — ultra-low latency REST endpoint for CLI/scripts/browsers. See [TRANSPORT_COMPARISON_v2.5.md](./docs/integration/TRANSPORT_COMPARISON_v2.5.md).
 > **NEW:** Gateway Provider Dispatch — OpenAI-compatible non-streaming Chat Completions with memory injection, observation, admission control and response normalization. See [GATEWAY_PROVIDER.md](./docs/GATEWAY_PROVIDER.md).
 
 ---
@@ -44,7 +44,7 @@ Every time you work with an AI agent, Mnemostroma:
 
 A dual-stream async pipeline (Observer + Content) backed by 5 memory layers and
 a Formal Hexagonal Architecture — strictly decoupled via Ports and Repository Adapters
-(SessionRepo, PrecisionRepo) over SQLite WAL. All in ~100MB RAM working (daemon RSS at ~200 sessions) / 1050MB peak budget, ~20ms retrieval.
+(SessionRepo, PrecisionRepo) over SQLite WAL. All in ~700 MB of RAM with the models loaded (measured on Linux, 770 MB at the peak), ~0.2 s search.
 
 ---
 
@@ -58,7 +58,7 @@ Your Agent
     │     Agent never writes memory — Observer does it silently
     │
     ├── AGENT TOOLS (read-only, via MCP)
-    │     ctx_semantic()  → find by meaning          ~20ms
+    │     ctx_semantic()  → find by meaning         ~0.2 s
     │     ctx_anchors()   → decisions, deadlines    <0.1ms
     │     ctx_search()    → find by tags            <0.1ms
     │     ctx_bridge()    → session handoff packet  <0.01ms
@@ -87,7 +87,7 @@ graph TD
     subgraph Mnemostroma [Mnemostroma Cognitive Framework]
         direction TB
 
-        Observer[The Observer<br>RAM Hot Buffer / 20ms]
+        Observer[The Observer<br>RAM Hot Buffer]
         Dreamer[The Dreamer<br>Background Distillation]
 
         subgraph Hulling [The Hulling Process]
@@ -146,14 +146,13 @@ No prompting tricks. No copy-pasting logs. The agent just knows.
 
 ## Memory model
 
-Mnemostroma doesn't archive — it **dissolves**.
+What comes up by itself **dissolves** with time. The full text stays on your disk and can be searched.
 
 ```
 Day 1:    Full detail — brief, anchors, precision data, embedding
 Week:     Detail fades — precision moves to SQLite
-Month:    Brief + tags + anchors remain
-Year:     Brief + embedding only
-Decade:   Embedding only — the shape of memory without content
+Month:    Anchors shrink to one line, unless used again
+Always:   Full text, brief, tags and embedding — found when you search
 ```
 
 What you use stays vivid. What you don't fades gradually.
@@ -165,7 +164,7 @@ This is not a database with TTL. This is how human memory works.
 
 ## Status
 
-**Current:** v2.6.14 | 2026-12-27
+**Current:** v2.7.1 | 2027-01-02
 
 | Component | Status |
 |---|---|
@@ -189,7 +188,6 @@ This is not a database with TTL. This is how human memory works.
 | **Tunnel Headless Launch — Path resolution, PID restore, atomic state** | ✅ DONE |
 | **Windows 10/11 Compatibility — Task Scheduler, DPI, tooltip** | ✅ DONE |
 | **SSE + HTTP Adapters embedded in daemon** | ✅ DONE — v2.3.2 |
-| **MITM Proxy Client Scoping (ADR-005)** | ✅ DONE — selective interception, no more `000` |
 
 ---
 
@@ -203,7 +201,7 @@ This is not a database with TTL. This is how human memory works.
 sudo dnf install -y git-core python3.14
 ```
 
-> **v2.6.14 is stable.** **NEW in v2.5.0:** HTTP Read Adapter (port 8762) — ultra-low latency REST endpoint for CLI/scripts/browsers. See [TRANSPORT_COMPARISON_v2.5.md](./docs/integration/TRANSPORT_COMPARISON_v2.5.md).
+> **v2.7.1 is stable.** **NEW in v2.5.0:** HTTP Read Adapter (port 8762) — ultra-low latency REST endpoint for CLI/scripts/browsers. See [TRANSPORT_COMPARISON_v2.5.md](./docs/integration/TRANSPORT_COMPARISON_v2.5.md).
 
 ---
 
@@ -369,19 +367,6 @@ mnemostroma on                # Start them
 mnemo                    # Launch Claude Code through the proxy (falls back to direct if proxy is down)
 ```
 
-### Scoped MITM proxy (ADR-005, client registry)
-
-The MITM proxy on `:8764` intercepts **only** registered hosts (e.g.
-`api.anthropic.com`, `api.deepseek.com`). Any other host that reaches it via a
-global `HTTPS_PROXY` is either tunneled transparently (`passthrough`, the
-default) or rejected with an explicit HTTP 502 (`reject`) — never a bare
-connection reset (`000`).
-
-- Registry + validation: `src/mnemostroma/proxy/` (config section `mitm_proxy`
-  in `~/.mnemostroma/config.json`).
-- Adding a client = a config object in `mitm_proxy.clients[]`, no code changes.
-  See [docs/proxy/adding-a-new-client.md](docs/proxy/adding-a-new-client.md).
-
 ## Updating
 
 To update Mnemostroma to the latest version (including dependencies and services):
@@ -418,6 +403,7 @@ copy of the database a day, the last two are kept. See [UPGRADE.md](UPGRADE.md).
 mnemostroma config list       # View all 80+ tunable parameters
 mnemostroma logs --days 7     # Memory growth and calibration report
 mnemostroma watch             # Live terminal dashboard
+mnemostroma principles        # What the memory holds as principles; 'lower <id>' makes one an ordinary note
 mnemostroma tray              # System tray indicator (requires [tray] extra)
 ```
 
@@ -455,9 +441,9 @@ No torch. No transformers. No LangChain. No Docker. No Redis. No cloud.
 | multilingual-e5-small INT8 | ~117 MB                            | Session & content embedder (384d) |
 | distilbert-ner INT8        | ~60 MB                             | HybridNER                         |
 | TinyBERT-L-2-v2 INT8       | ~7 MB                              | Reranker (lazy)                   |
-| **Total working set**      | **~300 MB disk · ~100 MB RAM working / 1050 MB peak** |
+| **Total working set**      | **~300 MB disk · ~700 MB RAM with the models loaded** |
 
-Core dependencies: `onnxruntime, tokenizers, numpy, lz4, aiosqlite`
+Core dependencies: `onnxruntime, tokenizers, sentencepiece, numpy, lz4, aiosqlite`
 
 ---
 
@@ -469,16 +455,16 @@ Core dependencies: `onnxruntime, tokenizers, numpy, lz4, aiosqlite`
 - `ctx_anchors(type)`: Subconscious anchors (decisions, facts, deadlines)
 - `ctx_precision(type)`: Exact data (links, formulas, quotes)
 - `ctx_bridge()`: Structured context handoff packet for next agent
-- `content_search(query)`: Semantic search over artifacts (code, docs)
+- `content_search(query)`: Semantic search over artifacts (code, docs). With `tool_hints.enabled` it adds up to three earlier decisions on the subject
 - `content_raw(id, version)`: Full source retrieval (expensive)
 - `content_history(id)`: Version lineage and change log
 
 **Navigation (4):**
 
-- `ctx_semantic(query)`: Meaning-based search (MatrixSearch ANN, ~20ms)
+- `ctx_semantic(query, after, before)`: Search by meaning and words (about 0.2 s in a memory of 8000 notes). `after` and `before` are optional dates, both days included: `after="2026-12-14", before="2026-12-14"` looks only at that day
 - `ctx_get(id)`: Retrieve specific session by ID
 - `ctx_search(tags)`: Tag-based search (precise, multi-language)
-- `ctx_recent(n)`: Temporally ordered recent sessions (Repo-backed)
+- `ctx_recent(days, after, before)`: Sessions of the last days, or between two dates
 
 > [!NOTE]
 > `ctx_active` is removed — current context is injected via `<memorycontext>` in the system prompt automatically. `ctx_urgent` is merged into `ctx_anchors(type="deadline")`. `ctx_load` is daemon-internal only.
@@ -770,48 +756,38 @@ Claude Code uses the stdio adapter. Run `mnemostroma setup` first — it prints 
 
 ---
 
-### Claude Code — Passthrough Proxy (Observer for CLI sessions)
+### Claude Code — recorded through a local proxy
 
-To capture Claude Code conversations into memory, run the SSE adapter with the passthrough proxy.
-Requires `mnemostroma[sse]` and `mnemostroma setup` (generates TLS cert + wrapper script).
-
-**Step 1 — Setup (once):**
-
-```bash
-pip install "mnemostroma[sse]"
-mnemostroma setup   # generates TLS cert + ~/.local/bin/mnemo wrapper
-```
-
-**Step 2 — Install the services once (the proxy on :8767 is one of them) and start them:**
+Claude Code, its desktop app and the terminal, reaches Anthropic through the proxy on port 8767. Your messages,
+the answers and the results of tools go to the Observer; of files only the names are kept. Requires
+`mnemostroma[sse]`. The command below was tested on Linux only.
 
 ```bash
-mnemostroma service install
+mnemostroma setup
+mnemostroma service install   # once: the proxy is one of the services
 mnemostroma on
+mnemostroma claude on         # changes the settings of Claude Code; start its sessions anew
 ```
 
-Without services run the proxy yourself: `python -m mnemostroma.integration.http_proxy`.
+`mnemostroma claude off` puts the settings back, `mnemostroma claude status` shows where you are.
 
-**Step 3 — Launch Claude Code via wrapper:**
+- The proxy opens only connections to `api.anthropic.com`, with a certificate that is valid for that one name and
+  trusted by Claude Code alone. Your login passes through its memory and is not stored. Other addresses pass closed.
+- If the proxy goes down, the service `mnemostroma-direct` takes its port after 6 seconds and connects Claude Code
+  straight to Anthropic, still encrypted. **Nothing is recorded until the proxy is back**; you get a notification.
+  If Claude Code loses its connection all the same, run `mnemostroma claude off` and start its sessions anew.
+- Programs started by Claude Code use the proxy too; those that call `api.anthropic.com` themselves have to trust
+  `~/.mnemostroma/certs/claude-ca.pem`.
+- To record one session only, start `mnemo` instead of `claude` and leave `claude on` out.
+- To switch recording off or leave folders out, set `claude.capture` or `claude.exclude_directories`.
 
-**Linux / macOS:**
+---
 
-```bash
-mnemo           # instead of 'claude' — sets proxy env vars automatically
-```
+### opencode (history reader)
 
-> `mnemo` is a wrapper script placed in `~/.local/bin/` by `mnemostroma setup`.
-> It sets `ANTHROPIC_BASE_URL` and `NODE_EXTRA_CA_CERTS` only for that process.
-> If the proxy is not running, Claude Code works normally (direct API, no capture).
-
-**Windows (PowerShell) — no wrapper, set manually:**
-
-```powershell
-$env:ANTHROPIC_BASE_URL = "https://localhost:8767"
-$env:NODE_EXTRA_CA_CERTS = "$env:USERPROFILE\.mnemostroma\certs\passthrough-ca.pem"
-claude
-```
-
-> The proxy forwards all traffic transparently to `api.anthropic.com`. It only intercepts `/v1/messages` responses to extract text and send it to the Observer. Your API key is never stored.
+The daemon records finished exchanges from the history of the local opencode server, by default, without a
+proxy or certificate. To switch it off or exclude folders, set `opencode.capture` or
+`opencode.exclude_directories` (see [UPGRADE.md](UPGRADE.md)).
 
 ---
 
@@ -889,8 +865,8 @@ Mnemostroma writes local diagnostic logs to `logs.db`.
 |                      | Mnemostroma            | MemGPT/Letta      | Zep               | Mem0          |
 | -------------------- | ---------------------- | ----------------- | ----------------- | ------------- |
 | Architecture         | RAM-first sidecar      | LLM-managed pages | Server + Postgres | Cloud API     |
-| Retrieval latency    | **~20ms**              | ~200ms            | ~100ms            | **1.44s p95** |
-| RAM overhead         | ~100MB working · 1050MB peak | ~2GB+             | ~1GB+             | Cloud         |
+| Retrieval latency    | **~0.2 s**             | ~200ms            | ~100ms            | **1.44s p95** |
+| RAM overhead         | ~700 MB, models included | ~2GB+             | ~1GB+             | Cloud         |
 | Offline              | **Yes**                | Partial           | No                | No            |
 | GPU required         | **No**                 | Yes               | No                | Cloud         |
 | Framework dependency | **None**               | LangChain         | LangChain         | SDK           |
@@ -945,7 +921,7 @@ Cloud Sync, Subconscious Layer (personalized models), Shared Experience, and Tea
 ---
 
 *Mnemostroma — the memory layer for AI agents*
-*offline · ~100MB working / 1050MB peak · ~20ms · 3277 tests · v2.6.14*
+*offline · ~700 MB RAM · ~0.2 s · 3500+ tests · v2.7.1*
 
 # [mnemostroma-protocol]
 
@@ -959,7 +935,7 @@ MANDATORY — session start:
   If empty or stale → call ctx_semantic("current task context")
 
 MANDATORY — when user references any past work, decision, or blocker:
-  → ctx_semantic(query)          // meaning-based, ~20ms
+  → ctx_semantic(query)          // meaning-based; for a day pass after/before
   → ctx_anchors(type="decision") // exact decisions, <0.1ms
   → ctx_search(tags)             // tag-based, precise
 

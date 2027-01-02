@@ -49,6 +49,7 @@ from .common import (
     tool_failure,
     tool_result_text,
 )
+from .hint_block import hint_for
 from .body_limit import MIB, BodyLimitMiddleware
 
 # ── Tool list (keep in sync with mcp_stdio_adapter.py) ──────────────
@@ -90,7 +91,9 @@ def _make_mcp_server(conductor=None) -> Server:
         except Exception as exc:
             logger.error(f"call_tool {name!r} failed: {exc}", exc_info=True)
             raise tool_failure(exc) from None
-        return [TextContent(type="text", text=tool_result_text(result))]
+        blocks = [TextContent(type="text", text=tool_result_text(result))]
+        hint = await hint_for(name, arguments, result, conductor.dispatch if conductor is not None else safe_ipc_call)
+        return [*blocks, TextContent(type="text", text=hint)] if hint else blocks
 
     return srv
 
@@ -130,9 +133,9 @@ def make_mcp_app(conductor=None):
     async def handle_health(request):
         try:
             if conductor is not None:
-                await conductor.dispatch("ctx_active", {})
+                await conductor.dispatch("daemon_status", {})
             else:
-                await safe_ipc_call("ctx_active", {})
+                await safe_ipc_call("daemon_status", {})
             return JSONResponse({"status": "ok", "daemon": "connected", "mcpConfirmed": True})
         except Exception as e:
             logger.warning("health: daemon unreachable: %s", e)
@@ -196,9 +199,9 @@ def make_observe_app(conductor=None):
     async def handle_health(request):
         try:
             if conductor is not None:
-                await conductor.dispatch("ctx_active", {})
+                await conductor.dispatch("daemon_status", {})
             else:
-                await safe_ipc_call("ctx_active", {})
+                await safe_ipc_call("daemon_status", {})
             return JSONResponse({"status": "ok", "daemon": "connected", "mcpConfirmed": True,
                                  "extension_version": extension_version()})
         except Exception as e:
@@ -286,16 +289,7 @@ async def run(
     elif not embedded:
         logger.info(f"  Observe: Port {port_ext} already in use (handled by another adapter)")
 
-    coros = [s.serve() for s in servers]
-
-    # opencode MITM proxy — only if the MITM CA exists (mnemostroma setup)
-    if (_MNEMO_DIR / "mitm-ca-cert.pem").exists():
-        from .mnemo_mitm_proxy import run as run_mitm_proxy
-        coros.append(run_mitm_proxy(conductor=conductor))
-        if not embedded:
-            logger.info("  MITM proxy: http://127.0.0.1:8764 (opencode HTTPS_PROXY)")
-
-    await asyncio.gather(*coros)
+    await asyncio.gather(*(s.serve() for s in servers))
 
 
 if __name__ == "__main__":
